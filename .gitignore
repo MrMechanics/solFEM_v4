@@ -1,0 +1,47 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+*.egg-info/
+.eggs/
+dist/
+build/
+*.egg
+
+# Virtual environments
+.venv/
+.venv_*/
+venv/
+ENV/
+
+# IDE / OS
+.idea/
+.vscode/
+*.swp
+*.swo
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# Solver / postprocessor outputs (large, regenerable)
+*.out
+*.res
+*.pickle
+*.pkl
+
+# Optional: keep example decks but ignore huge mesh caches
+# Uncomment if you want tutorials in the repo:
+# !Tutorials_OLD/*.sol
+
+# Local models (uncomment to track .mod files)
+# *.mod
+
+# Logs and temp
+*.log
+*.tmp
+~$*
+
+# Cursor / agent (local only)
+.cursor/
