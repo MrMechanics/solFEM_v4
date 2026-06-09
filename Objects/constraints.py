@@ -24,8 +24,18 @@ def touchlock_min_gap_points(points_a, points_b):
 	return float(np.sqrt(np.min(d2)))
 
 
+def _touchlock_within_tolerance(distance, tolerance):
+	"""True if *distance* is within *tolerance* (includes a tiny margin for float error)."""
+	tol = float(tolerance)
+	if tol <= 0.0:
+		return False
+	d = float(distance)
+	eps = max(1e-9, 1e-12 * max(abs(tol), 1.0))
+	return d <= tol + eps
+
+
 def touchlock_count_pairs_at_tolerance(points_a, points_b, tolerance):
-	"""Count nearest-neighbor TouchLock pairs (same rules as :meth:`TouchLock.setupNodePairs`)."""
+	"""Count one-to-one TouchLock pairs (same rules as :meth:`TouchLock.setupNodePairs`)."""
 	pairs, _min_d, _max_d = _touchlock_pair_points(
 		list(range(len(points_a))),
 		list(range(len(points_a), len(points_a) + len(points_b))),
@@ -36,9 +46,50 @@ def touchlock_count_pairs_at_tolerance(points_a, points_b, tolerance):
 	return len(pairs)
 
 
+def _touchlock_candidate_pairs(ids_a, ids_b, coords, tolerance):
+	"""
+	All node pairs within *tolerance*, as ``(distance, id_a, id_b)``.
+
+	Uses ``cKDTree.query_ball_point`` when SciPy is available.
+	"""
+	tol = float(tolerance)
+	candidates = []
+
+	try:
+		from scipy.spatial import cKDTree
+		ids_b_list = [int(ib) for ib in ids_b]
+		pts_b = np.array([coords[ib] for ib in ids_b_list], dtype=np.float64)
+		tree_b = cKDTree(pts_b)
+		for ia in ids_a:
+			ia = int(ia)
+			pa = coords[ia]
+			for j in tree_b.query_ball_point(pa, tol):
+				ib = ids_b_list[int(j)]
+				d = float(np.linalg.norm(pa - coords[ib]))
+				if _touchlock_within_tolerance(d, tol):
+					candidates.append((d, ia, ib))
+		return candidates
+	except ImportError:
+		pass
+
+	for ia in ids_a:
+		ia = int(ia)
+		pa = coords[ia]
+		for ib in ids_b:
+			ib = int(ib)
+			d = float(np.linalg.norm(pa - coords[ib]))
+			if _touchlock_within_tolerance(d, tol):
+				candidates.append((d, ia, ib))
+	return candidates
+
+
 def _touchlock_pair_points(ids_a, ids_b, points_a, points_b, tolerance):
 	"""
-	Nearest-neighbor pairing between two node clouds (one partner per node, within *tolerance*).
+	One-to-one pairing between two node clouds within *tolerance*.
+
+	Collects all candidate pairs closer than *tolerance*, sorts by distance,
+	and greedily accepts pairs so each node on A and B is used at most once
+	(closest pairs first).
 
 	Returns ``(pairs_dict, min_gap, max_gap)`` where *pairs_dict* maps
 	``0..n-1`` -> ``[id_a, id_b]``.
@@ -64,62 +115,21 @@ def _touchlock_pair_points(ids_a, ids_b, points_a, points_b, tolerance):
 	min_gap = min(all_d) if all_d else float('inf')
 	max_gap = max(all_d) if all_d else 0.0
 
+	candidates = _touchlock_candidate_pairs(ids_a, ids_b, coords, tol)
+	candidates.sort(key=lambda item: item[0])
+
+	used_a = set()
+	used_b = set()
 	pairs = {}
-	used_b = set()
-
-	try:
-		from scipy.spatial import cKDTree
-		pts_b = np.array([coords[int(ib)] for ib in ids_b])
-		tree = cKDTree(pts_b)
-		idx = 0
-		for ia in ids_a:
-			d, j = tree.query(coords[int(ia)], k=1, distance_upper_bound=tol)
-			if np.isfinite(d) and d <= tol:
-				ib = int(ids_b[int(j)])
-				pairs[idx] = [int(ia), ib]
-				used_b.add(ib)
-				idx += 1
-		if ids_a:
-			pts_a = np.array([coords[int(ia)] for ia in ids_a])
-			tree_a = cKDTree(pts_a)
-			for ib in ids_b:
-				if int(ib) in used_b:
-					continue
-				d, j = tree_a.query(coords[int(ib)], k=1, distance_upper_bound=tol)
-				if np.isfinite(d) and d <= tol:
-					ia = int(ids_a[int(j)])
-					pairs[idx] = [ia, int(ib)]
-					idx += 1
-		return pairs, min_gap, max_gap
-	except ImportError:
-		pass
-
-	# Fallback without scipy.spatial
-	used_b = set()
 	idx = 0
-	for ia in ids_a:
-		pa = coords[int(ia)]
-		best_d, best_ib = None, None
-		for ib in ids_b:
-			d = float(np.linalg.norm(pa - coords[int(ib)]))
-			if d <= tol and (best_d is None or d < best_d):
-				best_d, best_ib = d, int(ib)
-		if best_ib is not None:
-			pairs[idx] = [int(ia), best_ib]
-			used_b.add(best_ib)
-			idx += 1
-	for ib in ids_b:
-		if int(ib) in used_b:
+	for d, ia, ib in candidates:
+		if ia in used_a or ib in used_b:
 			continue
-		pb = coords[int(ib)]
-		best_d, best_ia = None, None
-		for ia in ids_a:
-			d = float(np.linalg.norm(pb - coords[int(ia)]))
-			if d <= tol and (best_d is None or d < best_d):
-				best_d, best_ia = d, int(ia)
-		if best_ia is not None:
-			pairs[idx] = [best_ia, int(ib)]
-			idx += 1
+		pairs[idx] = [int(ia), int(ib)]
+		used_a.add(ia)
+		used_b.add(ib)
+		idx += 1
+
 	return pairs, min_gap, max_gap
 
 
@@ -276,7 +286,8 @@ def report_touchlock_after_pairing(constraint, mesh):
 		'\n\tTouchLock "%s": %d node pair(s), tolerance %g, '
 		'closest approach %g (%d + %d contact seed nodes on faces)'
 		% (constraint.name, n_pairs, tol, min_gap, n_a, n_b))
-	if getattr(constraint, '_expanded_nodeset1', None) is not None:
+	geom = constraint.geometry if isinstance(constraint.geometry, dict) else {}
+	if geom.get('expand_nodesets') and getattr(constraint, '_expanded_nodeset1', None) is not None:
 		print(
 			'\t  (expanded to %d + %d exterior nodes within tolerance)'
 			% (len(constraint._expanded_nodeset1), len(constraint._expanded_nodeset2))
@@ -352,10 +363,10 @@ class TouchLock(Constraint):
 	'''
 Class for locking one set of nodes to another.
 
-	Each node on side A is tied to the nearest node on side B within
-	*tolerance* (and unmatched nodes on B are tied back to A). This
-	avoids the old all-pairs-in-a-ball search, which over-constrained
-	mismatched meshes and often produced a singular stiffness matrix.
+	Nodes on side A and B are paired one-to-one: among all pairs closer
+	than *tolerance*, the shortest distances are accepted first so each
+	node is tied to at most one partner. This avoids duplicate ties on
+	one node and the old all-pairs-in-a-ball search.
 
 ``geometry`` links the constraint to assembly faces for display and
 remeshing, e.g. ``{'side_a': {...}, 'side_b': {...}}``.
@@ -381,7 +392,7 @@ remeshing, e.g. ``{'side_a': {...}, 'side_b': {...}}``.
 
 
 	def setupNodePairs(self, mesh):
-		'''Nearest-neighbor pairing for Lagrange multipliers.'''
+		'''One-to-one pairing within tolerance for Lagrange multipliers.'''
 		geom = self.geometry if isinstance(self.geometry, dict) else {}
 		# Keep TouchLock constrained to the user-selected interface by default.
 		# Expanding to nearby exterior nodes can unintentionally "grab" adjacent

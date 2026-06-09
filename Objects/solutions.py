@@ -213,13 +213,11 @@ and generates results as requested.
 			cobj = self.constraints[constr]
 			cobj.setupNodePairs(self.mesh)
 			if getattr(cobj, 'type', '') == 'TouchLock':
+				from constraints import report_touchlock_after_pairing
 				method = str(getattr(cobj, 'method', 'lagrange')).strip().lower()
+				report_touchlock_after_pairing(cobj, self.mesh)
 				if method == 'penalty':
-					from constraints import (
-						apply_touchlock_penalty_to_stiffness,
-						report_touchlock_after_pairing,
-					)
-					report_touchlock_after_pairing(cobj, self.mesh)
+					from constraints import apply_touchlock_penalty_to_stiffness
 					apply_touchlock_penalty_to_stiffness(self.mesh, cobj)
 					continue
 			cobj.lagrangeMultipliers(self.mesh)

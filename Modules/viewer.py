@@ -109,8 +109,10 @@ animations, loads, etc.
         self._debug_pick_mouse_xy = (None, None)
         self._pick_debug_quadric = None
         self._pick_debug_quadric_wire = None
-        # instance_id -> 'normal' | 'wireframe' | 'hidden' (TouchLock step 2 pick-through)
+        # instance_id -> 'normal' | 'wireframe' | 'hidden' (legacy pick-through)
         self._instance_pick_style = {}
+        # Assembly instances drawn wireframe and skipped for CAD face/line/point picks.
+        self._hidden_for_selection = set()
 
         self.colors = {'background_pre':    (0.73046875, 0.73046875, 0.73046875, 1.0),
                        'background_post':   (0.73046875, 0.73046875, 0.73046875, 1.0),
@@ -993,15 +995,6 @@ animations, loads, etc.
                 self.model.facesSelected = len(self.model.selected_faces) > 0
                 if len(self.model.selected_faces) == 0:
                     self.model.displayLists['selected_faces'] = None
-                elif not (self.activeSHIFT or self.activeCTRL):
-                    wiz = getattr(self.interface, '_touchlock_face_wizard', None)
-                    if len(self.model.selected_faces) == 1 or wiz:
-                        fkey = next(iter(self.model.selected_faces.keys()))
-                        inst = None
-                        if isinstance(fkey, tuple) and len(fkey) >= 1:
-                            inst = self.model._part_instance_by_id(fkey[0])
-                        self._after_face_pick(
-                            fkey, self.model.selected_faces[fkey], inst)
             else:
                 selected_lines = self.select()
                 if self.activeSHIFT:
@@ -1392,11 +1385,6 @@ animations, loads, etc.
     def _instance_pick_matrix(self, inst):
         return self._world_pick_transform(inst)
 
-    def _after_face_pick(self, fkey, face, inst):
-        iface = getattr(self, 'interface', None)
-        if iface is not None and getattr(iface, '_touchlock_face_wizard', None):
-            iface._touchlock_on_face_picked(fkey, face, inst)
-
     def _geometry_pick_instances(self):
         '''Yield (instance_or_None, part) for CAD box/click selection.'''
         if self.viewAssembly and len(self.model.part_instances) > 0:
@@ -1409,13 +1397,38 @@ animations, loads, etc.
         elif self.model.currentPart is not None:
             yield None, self.model.currentPart
 
+    def _instance_hidden_for_selection(self, inst):
+        if inst is None:
+            return False
+        return inst.id in self._hidden_for_selection
+
+    def set_instance_hidden_for_selection(self, instance_id, hidden=True):
+        '''Wireframe an instance and skip its CAD face/line/point picks.'''
+        if hidden:
+            self._hidden_for_selection.add(str(instance_id))
+        else:
+            self._hidden_for_selection.discard(str(instance_id))
+        self.update()
+
+    def clear_hidden_for_selection(self):
+        self._hidden_for_selection.clear()
+        self.update()
+
     def _instance_draw_style(self, inst):
         if inst is None:
             return 'normal'
+        if self._instance_hidden_for_selection(inst):
+            return 'wireframe'
         return self._instance_pick_style.get(inst.id, 'normal')
+
+    def _instance_skip_geometry_pick(self, inst):
+        '''Skip face, line, and point selection on this assembly instance.'''
+        return self._instance_hidden_for_selection(inst)
 
     def _instance_skip_solid_pick(self, inst):
         '''When wireframe/hidden, solid face picks pass through to instances behind.'''
+        if self._instance_hidden_for_selection(inst):
+            return True
         return self._instance_draw_style(inst) in ('wireframe', 'hidden')
 
     def _glu_unproject_ray_local(self, sx, sy, MV_np):
@@ -1722,6 +1735,8 @@ animations, loads, etc.
             closest_dbg = None
             any_ray = False
             for inst, part in _geometry_instances():
+                if self._instance_skip_geometry_pick(inst):
+                    continue
                 W = self._instance_pick_matrix(inst)
                 tol = self._pick_tolerance_for(opt, sx, sy, W)
                 Ol, Dl = self._glu_unproject_ray_local(sx, sy, W)
@@ -1780,6 +1795,8 @@ animations, loads, etc.
             # (d_px, depth, d, t_ray, inst, part, lid)
             px_tol = max(8.0, float(_PICK_DRAG_PX) * 0.75)
             for inst, part in _geometry_instances():
+                if self._instance_skip_geometry_pick(inst):
+                    continue
                 W = self._instance_pick_matrix(inst)
                 tol = self._pick_tolerance_for(opt, sx, sy, W)
                 Ol, Dl = self._glu_unproject_ray_local(sx, sy, W)
@@ -1846,7 +1863,6 @@ animations, loads, etc.
                 fkey = fid
             self._merge_pick_mapping(self.model.selected_faces, {fkey: part.faces[fid]})
             self.model.facesSelected = len(self.model.selected_faces) > 0
-            self._after_face_pick(fkey, part.faces[fid], inst_hit)
             return True
 
         if opt == 'nodes' and self.viewMesh:
@@ -2112,6 +2128,8 @@ animations, loads, etc.
             last_inst = None
             last_part = None
             for inst, part in self._geometry_pick_instances():
+                if self._instance_skip_geometry_pick(inst):
+                    continue
                 W = self._instance_pick_matrix(inst)
                 P, Frustum = self._build_box_pick_frustum(W)
                 if P is None:
@@ -2139,6 +2157,8 @@ animations, loads, etc.
             last_inst = None
             last_part = None
             for inst, part in self._geometry_pick_instances():
+                if self._instance_skip_geometry_pick(inst):
+                    continue
                 W = self._instance_pick_matrix(inst)
                 P, Frustum = self._build_box_pick_frustum(W)
                 if P is None:

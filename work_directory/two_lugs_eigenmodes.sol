@@ -18,7 +18,7 @@ RESULTS, Solution 2
 MATERIAL, Isotropic, S355 steel, 210000.0, 0.3, 7.85e-09
 SECTION, SolidSect, 0, S355 steel
 
-CONSTRAINT, TouchLock, touch_1, tl_touch_1_a, tl_touch_1_b, 2.5, lagrange, 1, 2, 3
+CONSTRAINT, TouchLock, touch_1, tl_touch_1_a, tl_touch_1_b, 4.5, lagrange, 1, 2, 3
 BOUNDARY, Displacement, disp_2, bc_disp_2, 0., 1, 2, 3
 
 SET_NODES, bc_disp_2, 1 - 4, 16 - 19, 25 - 26, 30 - 33, 129 - 132, 206 - 209, 224 - 234, 1570 - 1580

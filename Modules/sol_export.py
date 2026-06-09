@@ -374,12 +374,27 @@ def _write_loads_boundaries_constraints(ctx, lines):
             tc.nodeset1, side_a.get('part_name'), side_a.get('instance_id'))
         ik_b = ctx.instance_key_for_local_nodes(
             tc.nodeset2, side_b.get('part_name'), side_b.get('instance_id'))
+        global_a = ctx.map_nodes(ik_a, tc.nodeset1)
+        global_b = ctx.map_nodes(ik_b, tc.nodeset2)
         ns1 = ctx.register_nodeset(
-            ctx.map_nodes(ik_a, tc.nodeset1),
-            (side_a.get('nodeset_name') or 'ns_%s_a' % cname))
+            global_a, (side_a.get('nodeset_name') or 'ns_%s_a' % cname))
         ns2 = ctx.register_nodeset(
-            ctx.map_nodes(ik_b, tc.nodeset2),
-            (side_b.get('nodeset_name') or 'ns_%s_b' % cname))
+            global_b, (side_b.get('nodeset_name') or 'ns_%s_b' % cname))
+        from constraints import touchlock_min_gap_points
+        pts_a = [ctx.nodes[n] for n in global_a]
+        pts_b = [ctx.nodes[n] for n in global_b]
+        min_gap = touchlock_min_gap_points(pts_a, pts_b)
+        tol = float(getattr(tc, 'tolerance', 0.0))
+        if min_gap > tol * 0.999:
+            bumped = max(tol, min_gap * 1.25 + 1e-6)
+            print(
+                '\n\tWARNING: TouchLock "%s" tolerance %g is smaller than the '
+                'closest distance between the exported contact nodesets (%g). '
+                'Writing tolerance %g to the .sol file.'
+                % (cname, tol, min_gap, bumped))
+            tol = bumped
+            tc.tolerance = tol
+            tc.min_interface_gap = min_gap
         dofs = [i + 1 for i in range(6) if tc.NFS[i]]
         if not dofs:
             dofs = [1, 2, 3]
@@ -389,7 +404,7 @@ def _write_loads_boundaries_constraints(ctx, lines):
             method = 'lagrange'
         lines.append(
             'CONSTRAINT, TouchLock, %s, %s, %s, %s, %s, %s'
-            % (cname, ns1, ns2, _format_float(tc.tolerance), method, dof_s))
+            % (cname, ns1, ns2, _format_float(tol), method, dof_s))
 
     for bname in sorted(written_bc):
         bc = model.boundaries.get(bname)

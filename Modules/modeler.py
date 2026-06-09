@@ -554,14 +554,15 @@ for the Finite Element Analysis.
                 return inst
         return None
 
-    def set_active_instance(self, instance_id):
+    def set_active_instance(self, instance_id, highlight=True, sync_tree=True):
         for inst in self.part_instances:
             if inst.id == instance_id:
                 self.active_instance_id = instance_id
                 self.setCurrentPart(inst.part_name)
-                self.highlight_instance(instance_id)
+                if highlight:
+                    self.highlight_instance(instance_id)
                 iface = self.interface
-                if hasattr(iface, '_sync_assembly_tree_selection'):
+                if sync_tree and hasattr(iface, '_sync_assembly_tree_selection'):
                     iface._sync_assembly_tree_selection()
                 return True
         return False
@@ -2870,7 +2871,7 @@ for the Finite Element Analysis.
 
     def refresh_geometry_touchlock_nodesets(self, part=None):
         '''Update TouchLock nodesets and glyphs after remeshing.'''
-        from mesh_geometry import nodes_on_face
+        from mesh_geometry import nodes_on_face, nodes_on_face_strict
         from constraint_display import world_glyph_points_for_touchlock
 
         parts_touched = set()
@@ -2891,6 +2892,8 @@ for the Finite Element Analysis.
                 if face is None:
                     continue
                 nodes = nodes_on_face_strict(p, face)
+                if len(nodes) == 0:
+                    nodes = nodes_on_face(p, face)
                 ns = side.get('nodeset_name') or ('tl_%s_%s' % (
                     tc.name, 'a' if side_key == 'side_a' else 'b'))
                 side['nodeset_name'] = ns

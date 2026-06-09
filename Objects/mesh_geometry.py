@@ -94,6 +94,353 @@ def _gmsh_surface_descriptor(dim, tag):
     return centroid, normal, area
 
 
+def _cad_face_tessellation_points(face, max_points=128):
+    """Sample points on the imported CAD face tessellation (``g_mesh``)."""
+    gm = getattr(face, 'g_mesh', None) or {}
+    nodes = gm.get('nodes') or {}
+    if not nodes:
+        return np.zeros((0, 3), dtype=np.float64)
+    pts = np.array([nodes[k] for k in nodes], dtype=np.float64)
+    if len(pts) > max_points:
+        idx = np.linspace(0, len(pts) - 1, max_points, dtype=int)
+        pts = pts[idx]
+    return pts
+
+
+def _face_tessellation_diag(face):
+    pts = _cad_face_tessellation_points(face, max_points=10000)
+    if len(pts) == 0:
+        return 1.0
+    return float(max(np.max(np.ptp(pts, axis=0)), 1e-6))
+
+
+def _mean_distance_cad_points_to_gmsh_surface(cad_pts, surf_tag):
+    """Mean orthogonal distance from CAD tessellation points to a Gmsh surface."""
+    if len(cad_pts) == 0:
+        return 1e30
+    g = _g()
+    flat = cad_pts.reshape(-1).tolist()
+    try:
+        closest, _param = g.model.getClosestPoint(2, int(surf_tag), flat)
+        closest = np.asarray(closest, dtype=np.float64).reshape(-1, 3)
+    except Exception:
+        return 1e30
+    if closest.shape[0] != len(cad_pts):
+        return 1e30
+    return float(np.mean(np.linalg.norm(closest - cad_pts, axis=1)))
+
+
+def _cad_point_inside_gmsh_surface(point, surf_tag):
+    """True when a CAD tessellation point lies on the trimmed Gmsh OCC surface."""
+    g = _g()
+    stag = int(surf_tag)
+    coord = [float(point[0]), float(point[1]), float(point[2])]
+    try:
+        if g.model.isInside(2, stag, coord, False):
+            return True
+        closest, _param = g.model.getClosestPoint(2, stag, coord)
+        if closest and len(closest) >= 3:
+            return bool(g.model.isInside(
+                2, stag, [float(closest[0]), float(closest[1]), float(closest[2])],
+                False))
+    except Exception:
+        pass
+    return False
+
+
+def _count_cad_points_inside_surface(cad_pts, surf_tag):
+    if len(cad_pts) == 0:
+        return 0
+    return sum(
+        1 for p in cad_pts if _cad_point_inside_gmsh_surface(p, surf_tag))
+
+
+def _unit_vector3(v):
+    v = np.asarray(v, dtype=np.float64).reshape(3)
+    n = float(np.linalg.norm(v))
+    return v / n if n > 1e-30 else v
+
+
+def _cylindrical_z_theta(point, base, axis):
+    """Height along axis and polar angle for a cylindrical face frame."""
+    base = np.asarray(base, dtype=np.float64).reshape(3)
+    axis = _unit_vector3(axis)
+    rel = np.asarray(point, dtype=np.float64).reshape(3) - base
+    z = float(np.dot(rel, axis))
+    radial = rel - z * axis
+    theta = float(np.arctan2(radial[1], radial[0]))
+    return z, theta
+
+
+def _unwrap_theta_chain(thetas):
+    out = np.asarray(thetas, dtype=np.float64).copy()
+    for i in range(1, len(out)):
+        d = out[i] - out[i - 1]
+        if d > np.pi:
+            out[i:] -= 2.0 * np.pi
+        elif d < -np.pi:
+            out[i:] += 2.0 * np.pi
+    return out
+
+
+def _point_in_polygon_2d(x, y, poly):
+    inside = False
+    n = len(poly)
+    if n < 3:
+        return False
+    j = n - 1
+    for i in range(n):
+        xi, yi = poly[i]
+        xj, yj = poly[j]
+        if ((yi > y) != (yj > y)) and (
+                x < (xj - xi) * (y - yi) / (yj - yi + 1e-30) + xi):
+            inside = not inside
+        j = i
+    return inside
+
+
+_CYL_FACE_POLY_CACHE = '_mesh_geom_cyl_param_poly'
+
+
+def _cylindrical_face_param_polygon(face):
+    """
+    Closed (z, theta) polygon for a trimmed cylindrical CAD face.
+
+    Adjacent half-cylinders on the same physical cylinder differ in theta span;
+    this disambiguates them when distance-only heuristics fail.
+    """
+    cached = getattr(face, _CYL_FACE_POLY_CACHE, None)
+    if cached is not None:
+        return cached if cached else None
+    if getattr(face, 'type', '') != 'cylindrical':
+        setattr(face, _CYL_FACE_POLY_CACHE, ())
+        return None
+    normal = getattr(face, 'normal', None)
+    if not normal or len(normal) < 1:
+        setattr(face, _CYL_FACE_POLY_CACHE, ())
+        return None
+    base = np.array(normal[0].coordinates, dtype=np.float64)
+    axis = _unit_vector3(np.array(face.normal_v.coordinates, dtype=np.float64))
+    radius = float(getattr(face, 'radius', 0.0))
+    loop = []
+    for edge in face.edges.values():
+        pts = getattr(edge, 'points', None)
+        if pts is None or len(pts) == 0:
+            continue
+        for p in pts:
+            loop.append(np.asarray(p, dtype=np.float64).reshape(3))
+    if len(loop) < 3:
+        setattr(face, _CYL_FACE_POLY_CACHE, ())
+        return None
+    poly = []
+    for p in loop:
+        z, th = _cylindrical_z_theta(p, base, axis)
+        poly.append([z, th])
+    poly = np.asarray(poly, dtype=np.float64)
+    poly[:, 1] = _unwrap_theta_chain(poly[:, 1])
+    result = (poly, base, axis, radius)
+    setattr(face, _CYL_FACE_POLY_CACHE, result)
+    return result
+
+
+def _point_in_cylindrical_face_domain(face, point):
+    data = _cylindrical_face_param_polygon(face)
+    if data is None:
+        return True
+    poly, base, axis, radius = data
+    p = np.asarray(point, dtype=np.float64).reshape(3)
+    z, th = _cylindrical_z_theta(p, base, axis)
+    th_mid = 0.5 * (float(np.min(poly[:, 1])) + float(np.max(poly[:, 1])))
+    while th - th_mid > np.pi:
+        th -= 2.0 * np.pi
+    while th - th_mid < -np.pi:
+        th += 2.0 * np.pi
+    rel = p - base
+    z_ax = float(np.dot(rel, axis))
+    radial = rel - z_ax * axis
+    r = float(np.linalg.norm(radial))
+    r_tol = max(0.1 * max(radius, 1e-6), 1e-3)
+    if abs(r - radius) > r_tol:
+        return False
+    return _point_in_polygon_2d(z, th, poly)
+
+
+def _point_in_face_domain(face, point):
+    if getattr(face, 'type', '') == 'cylindrical':
+        return _point_in_cylindrical_face_domain(face, point)
+    return True
+
+
+def _filter_nodes_by_face_domain(part, face, node_ids):
+    if not node_ids or not part.mesh:
+        return list(node_ids)
+    kept = []
+    for nt in node_ids:
+        node = part.mesh.nodes.get(int(nt))
+        if node is None:
+            continue
+        if _point_in_face_domain(face, node.coord[:3]):
+            kept.append(int(nt))
+    return sorted(kept)
+
+
+def _point_segment_distance(point, a, b):
+    ab = b - a
+    denom = float(np.dot(ab, ab))
+    if denom <= 1e-30:
+        return float(np.linalg.norm(point - a))
+    t = float(np.dot(point - a, ab) / denom)
+    t = max(0.0, min(1.0, t))
+    return float(np.linalg.norm(point - (a + t * ab)))
+
+
+def _point_triangle_distance(point, a, b, c):
+    """Distance from *point* to triangle (a,b,c)."""
+    return float(min(
+        np.linalg.norm(point - a),
+        np.linalg.norm(point - b),
+        np.linalg.norm(point - c),
+        _point_segment_distance(point, a, b),
+        _point_segment_distance(point, b, c),
+        _point_segment_distance(point, c, a),
+    ))
+
+
+def _cad_face_gmesh_vertex_array(face):
+    """Cached Nx3 vertices from a face ``g_mesh`` (for fast proximity queries)."""
+    cache = getattr(face, '_mesh_geom_gmesh_pts', None)
+    if cache is not None:
+        return cache
+    gm = getattr(face, 'g_mesh', None) or {}
+    nodes = gm.get('nodes') or {}
+    if not nodes:
+        setattr(face, '_mesh_geom_gmesh_pts', np.zeros((0, 3), dtype=np.float64))
+        return face._mesh_geom_gmesh_pts
+    pts = np.array([nodes[k] for k in nodes], dtype=np.float64)
+    setattr(face, '_mesh_geom_gmesh_pts', pts)
+    return pts
+
+
+def _point_to_cad_face_distance(point, face):
+    """Minimum distance from a 3D point to the CAD face tessellation."""
+    p = np.asarray(point, dtype=np.float64)
+    gpts = _cad_face_gmesh_vertex_array(face)
+    if len(gpts) == 0:
+        return float('inf')
+    return float(np.min(np.linalg.norm(gpts - p, axis=1)))
+
+
+def _faces_competing_for_boundary(face, all_faces):
+    """Faces that can steal boundary triangles from *face* (not all part faces)."""
+    if getattr(face, 'type', '') == 'cylindrical':
+        data = _cylindrical_face_param_polygon(face)
+        if data is None:
+            return [f for f in all_faces if f is not face]
+        _poly, base, axis, radius = data
+        axis = _unit_vector3(axis)
+        competitors = []
+        for other in all_faces:
+            if other is face:
+                continue
+            if getattr(other, 'type', '') != 'cylindrical':
+                continue
+            if abs(float(getattr(other, 'radius', 0.0)) - radius) > max(
+                    0.05 * abs(radius), 1e-3):
+                continue
+            oaxis = _unit_vector3(np.array(other.normal_v.coordinates, dtype=np.float64))
+            if abs(float(np.dot(axis, oaxis))) < 0.98:
+                continue
+            obase = np.array(other.normal[0].coordinates, dtype=np.float64)
+            if float(np.linalg.norm(np.cross(obase - base, axis))) > max(
+                    0.05 * abs(radius), 1e-3):
+                continue
+            competitors.append(other)
+        return competitors
+    if getattr(face, 'type', '') == 'plane':
+        n_self = _unit_vector3(np.array(face.normal_v.coordinates, dtype=np.float64))
+        c_self, _, _ = _face_descriptor(face)
+        competitors = []
+        for other in all_faces:
+            if other is face or getattr(other, 'type', '') != 'plane':
+                continue
+            n_other = _unit_vector3(
+                np.array(other.normal_v.coordinates, dtype=np.float64))
+            if abs(float(np.dot(n_self, n_other))) < 0.95:
+                continue
+            c_other, _, _ = _face_descriptor(other)
+            if float(np.linalg.norm(c_self - c_other)) > 2.0 * _face_tessellation_diag(face):
+                continue
+            competitors.append(other)
+        return competitors
+    return [f for f in all_faces if f is not face]
+
+
+def _nodes_on_face_cad_owned_boundary(part, face):
+    """
+    Volume-boundary nodes owned by *face* via CAD tessellation proximity.
+
+    A boundary triangle belongs to this face only if its centroid is closer
+    to this face's ``g_mesh`` than to any other face on the part. This avoids
+    swapping adjacent cylindrical patches when the Gmsh surface tag is wrong.
+    """
+    if not part.mesh or not part.mesh.nodes:
+        return []
+    gm = getattr(face, 'g_mesh', None) or {}
+    if not (gm.get('nodes') or {}):
+        return []
+
+    face_diag = _face_tessellation_diag(face)
+    part_diag = 1.0
+    scope = getattr(part, 'view_scope', None)
+    if scope:
+        try:
+            part_diag = float(np.linalg.norm(
+                np.array(scope['max']) - np.array(scope['min'])))
+        except Exception:
+            part_diag = 1.0
+    part_diag = max(part_diag, 1e-6)
+    surf_tol = max(0.04 * face_diag, 0.008 * part_diag, 1e-6)
+
+    all_faces = [
+        f for f in part.faces.values()
+        if (getattr(f, 'g_mesh', {}) or {}).get('nodes')]
+    other_faces = _faces_competing_for_boundary(face, all_faces)
+    cyl_poly = (
+        _cylindrical_face_param_polygon(face)
+        if getattr(face, 'type', '') == 'cylindrical' else None)
+    tris = _volume_boundary_triangles(part)
+    nodes = set()
+    for a, b, c in tris:
+        tri_pts = []
+        for nt in (a, b, c):
+            node = part.mesh.nodes.get(int(nt))
+            if node is None:
+                tri_pts = []
+                break
+            tri_pts.append(np.asarray(node.coord[:3], dtype=np.float64))
+        if len(tri_pts) != 3:
+            continue
+        centroid = np.mean(tri_pts, axis=0)
+        if cyl_poly is not None:
+            if not _point_in_cylindrical_face_domain(face, centroid):
+                continue
+        elif not _point_in_face_domain(face, centroid):
+            continue
+        d_self = _point_to_cad_face_distance(centroid, face)
+        if not np.isfinite(d_self) or d_self > surf_tol:
+            continue
+        if other_faces:
+            best_other = min(
+                _point_to_cad_face_distance(centroid, other)
+                for other in other_faces)
+            if d_self > best_other * 1.001 + 1e-9:
+                continue
+        nodes.add(int(a))
+        nodes.add(int(b))
+        nodes.add(int(c))
+    return sorted(nodes)
+
+
 def match_gmsh_surfaces_to_faces(part, volume_dimtag):
     """
     Match Gmsh boundary surfaces to application faces; create physical groups.
@@ -127,6 +474,7 @@ def match_gmsh_surfaces_to_faces(part, volume_dimtag):
 
     app_data = [_face_descriptor(f) for f in app_faces]
     gmsh_data = [_gmsh_surface_descriptor(2, t) for t in surf_tags]
+    cad_pts_by_face = [_cad_face_tessellation_points(f) for f in app_faces]
 
     diag = 1.0
     scope = getattr(part, 'view_scope', None)
@@ -134,8 +482,20 @@ def match_gmsh_surfaces_to_faces(part, volume_dimtag):
         diag = float(np.linalg.norm(np.array(scope['max']) - np.array(scope['min'])))
     diag = max(diag, 1e-6)
 
-    for i, (c_app, n_vec, a_app) in enumerate(app_data):
-        for j, (c_g, n_g, a_g) in enumerate(gmsh_data):
+    for i, face in enumerate(app_faces):
+        c_app, n_vec, a_app = app_data[i]
+        cad_pts = cad_pts_by_face[i]
+        for j, stag in enumerate(surf_tags):
+            c_g, n_g, a_g = gmsh_data[j]
+            if len(cad_pts) > 0:
+                inside = _count_cad_points_inside_surface(cad_pts, stag)
+                miss_frac = float(len(cad_pts) - inside) / float(len(cad_pts))
+                dist = _mean_distance_cad_points_to_gmsh_surface(cad_pts, stag)
+                cost[i, j] = miss_frac * 50.0 * diag + dist
+                if a_app > 1e-12 and a_g > 1e-12:
+                    ratio = max(a_app, 1e-12) / max(a_g, 1e-12)
+                    cost[i, j] += 0.02 * diag * abs(np.log(ratio))
+                continue
             dist = float(np.linalg.norm(c_app - c_g))
             norm_pen = 0.15 * diag * (1.0 - abs(float(np.dot(n_vec, n_g))))
             area_pen = 0.0
@@ -143,18 +503,36 @@ def match_gmsh_surfaces_to_faces(part, volume_dimtag):
                 area_pen = 0.1 * diag * abs(np.log(max(a_app, 1e-12) / max(a_g, 1e-12)))
             cost[i, j] = dist + norm_pen + area_pen
 
-    used_gmsh = set()
     mapping = {}
     part.gmsh_face_map = {}
 
-    for _ in range(min(n_app, n_gmsh)):
-        i, j = np.unravel_index(np.argmin(cost), cost.shape)
-        if cost[i, j] >= 1e29:
-            break
-        if j in used_gmsh:
-            cost[i, j] = 1e30
-            continue
-        used_gmsh.add(j)
+    try:
+        from scipy.optimize import linear_sum_assignment
+        n_pad = max(n_app, n_gmsh)
+        cost_pad = np.full((n_pad, n_pad), 1e30, dtype=np.float64)
+        cost_pad[:n_app, :n_gmsh] = cost
+        row_ind, col_ind = linear_sum_assignment(cost_pad)
+        pairs = [
+            (int(i), int(j))
+            for i, j in zip(row_ind, col_ind)
+            if i < n_app and j < n_gmsh and cost[i, j] < 1e29
+        ]
+    except Exception:
+        pairs = []
+        used_gmsh = set()
+        for _ in range(min(n_app, n_gmsh)):
+            i, j = np.unravel_index(np.argmin(cost), cost.shape)
+            if cost[i, j] >= 1e29:
+                break
+            if j in used_gmsh:
+                cost[i, j] = 1e30
+                continue
+            pairs.append((int(i), int(j)))
+            used_gmsh.add(j)
+            cost[i, :] = 1e30
+            cost[:, j] = 1e30
+
+    for i, j in pairs:
         face = app_faces[i]
         stag = surf_tags[j]
         pg = 1000 + int(face.geometry_id)
@@ -165,8 +543,6 @@ def match_gmsh_surfaces_to_faces(part, volume_dimtag):
         face.gmsh_physical_group = pg
         mapping[face.number] = stag
         part.gmsh_face_map[stag] = face.number
-        cost[i, :] = 1e30
-        cost[:, j] = 1e30
 
     return mapping
 
@@ -240,13 +616,22 @@ def nodes_on_face_strict(part, face):
     """
     Face-node extraction for TouchLock and similar constraints.
 
-    **Guarantee:** only nodes that belong to the Gmsh surface associated
-    with this CAD face are returned. We deliberately *do not* pull in extra
-    volume-boundary nodes by projection, to avoid ever grabbing adjacent
-    faces that happen to be within the tolerance distance.
+    Prefer Gmsh surface nodes (``face.mesh``), filtered by the CAD cylindrical
+    patch when needed. The full volume-skin scan is only used when that set is
+    empty or too small (slow on large meshes).
     """
-    from_fm = _nodes_on_face_from_face_mesh(part, face)
-    return from_fm
+    from_mesh = _nodes_on_face_from_face_mesh(part, face)
+    if getattr(face, 'type', '') == 'cylindrical' and from_mesh:
+        from_mesh = _filter_nodes_by_face_domain(part, face, from_mesh)
+    if len(from_mesh) >= 3:
+        return from_mesh
+
+    owned = _nodes_on_face_cad_owned_boundary(part, face)
+    if getattr(face, 'type', '') == 'cylindrical' and owned:
+        owned = _filter_nodes_by_face_domain(part, face, owned)
+    if owned:
+        return owned
+    return from_mesh
 
 
 def _nodes_on_face_from_face_mesh(part, face):
@@ -352,15 +737,19 @@ def _nodes_on_face_projection(part, face, allow_nearest_fallback=True):
     if not part.mesh:
         return []
 
-    tris = _volume_boundary_triangles(part)
     gm = getattr(face, 'g_mesh', {}) or {}
-    gnodes = gm.get('nodes') or {}
-    if not gnodes:
+    if not (gm.get('nodes') or {}):
         return _nodes_on_face_from_face_mesh(part, face)
 
-    gpts = np.array([gnodes[k] for k in gnodes], dtype=np.float64)
-    gcent = np.mean(gpts, axis=0)
-    face_diag = float(np.max(np.ptp(gpts, axis=0))) if len(gpts) else 1.0
+    owned = _nodes_on_face_cad_owned_boundary(part, face)
+    if owned:
+        return owned
+
+    if not allow_nearest_fallback:
+        return []
+
+    tris = _volume_boundary_triangles(part)
+    face_diag = _face_tessellation_diag(face)
     part_diag = 1.0
     scope = getattr(part, 'view_scope', None)
     if scope:
@@ -380,7 +769,8 @@ def _nodes_on_face_projection(part, face, allow_nearest_fallback=True):
                 tri_pts.append(np.array(part.mesh.nodes[nt].coord[:3]))
         if len(tri_pts) == 3:
             tc = np.mean(tri_pts, axis=0)
-            tri_with_dist.append((float(np.linalg.norm(tc - gcent)), (a, b, c)))
+            tri_with_dist.append((
+                _point_to_cad_face_distance(tc, face), (a, b, c)))
 
     face_tris = []
     for mul in (1.0, 2.0, 4.0, 8.0):
@@ -389,8 +779,7 @@ def _nodes_on_face_projection(part, face, allow_nearest_fallback=True):
         if face_tris:
             break
 
-    # Last-resort fallback for UI robustness (disabled for strict extraction).
-    if allow_nearest_fallback and (not face_tris) and tri_with_dist:
+    if (not face_tris) and tri_with_dist:
         tri_with_dist.sort(key=lambda it: it[0])
         keep = max(1, min(24, len(tri_with_dist) // 10))
         face_tris = [tri for _d, tri in tri_with_dist[:keep]]

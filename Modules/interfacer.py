@@ -73,7 +73,6 @@ is an OpenGL widget running inside this framework.
 
         self.model = FEmodel(self)
         self.viewer = Viewer(self)
-        self._touchlock_face_wizard = None
 
         exit = QtWidgets.QAction(QtGui.QIcon('../Icons/icon_exit.png'),'Exit', self)
         exit.setShortcut('Ctrl+Q')
@@ -468,8 +467,8 @@ is an OpenGL widget running inside this framework.
 
         touchlock = QtWidgets.QAction(QtGui.QIcon('../Icons/icon_touch_lock.png'),'TouchLock', self)
         touchlock.setStatusTip(
-            'TouchLock: pick face on first instance, then face on second '
-            '(first instance wireframed while picking)')
+            'TouchLock: Shift+select two meshed faces on different instances, '
+            'then apply (use Assembly tree → Hide for selection to reach covered faces)')
         touchlock.triggered.connect(self.applyTouchLockConstraint)
 
         spiderlock = QtWidgets.QAction(QtGui.QIcon('../Icons/icon_spider.png'),'Spider', self)
@@ -1095,6 +1094,41 @@ is an OpenGL widget running inside this framework.
             if isinstance(data, tuple) and data[0] == 'section':
                 sec.setExpanded(state.get(data[1], True))
 
+    def _assembly_instance_row_label(self, inst):
+        tags = []
+        if inst.id == getattr(self.model, 'assembly_ground_instance_id', None):
+            tags.append('ground')
+        if getattr(inst, 'fixed', False):
+            tags.append('fixed')
+        if inst.id in getattr(self.viewer, '_hidden_for_selection', set()):
+            tags.append('hidden for selection')
+        label = inst.id + ((' (' + ', '.join(tags) + ')') if tags else '')
+        label += self.model.part_section_status_suffix(inst.part_name)
+        return label
+
+    def _update_assembly_instance_tree_labels(self):
+        '''Refresh assembly instance row text without rebuilding the model tree.'''
+        tree = getattr(self, '_model_tree', None)
+        if tree is None:
+            return
+        inst_by_id = {inst.id: inst for inst in self.model.part_instances}
+        tree.blockSignals(True)
+        try:
+            for i in range(tree.topLevelItemCount()):
+                sec = tree.topLevelItem(i)
+                if sec.data(0, QtCore.Qt.UserRole) != ('section', 'Assembly'):
+                    continue
+                for j in range(sec.childCount()):
+                    ch = sec.child(j)
+                    data = ch.data(0, QtCore.Qt.UserRole)
+                    if not (isinstance(data, tuple) and data[0] == 'instance'):
+                        continue
+                    inst = inst_by_id.get(data[1])
+                    if inst is not None:
+                        ch.setText(0, self._assembly_instance_row_label(inst))
+        finally:
+            tree.blockSignals(False)
+
     def _fill_geometry_mesh_tree(self):
         tree = self._model_tree
         expanded = self._tree_section_expanded_state(tree)
@@ -1110,14 +1144,7 @@ is an OpenGL widget running inside this framework.
 
             sec_asm = self._tree_section('Assembly')
             for inst in self.model.part_instances:
-                tags = []
-                if inst.id == getattr(self.model, 'assembly_ground_instance_id', None):
-                    tags.append('ground')
-                if getattr(inst, 'fixed', False):
-                    tags.append('fixed')
-                inst_label = inst.id + (
-                    (' (' + ', '.join(tags) + ')') if tags else '')
-                inst_label += self.model.part_section_status_suffix(inst.part_name)
+                inst_label = self._assembly_instance_row_label(inst)
                 row = QtWidgets.QTreeWidgetItem([inst_label, inst.part_name])
                 row.setData(0, QtCore.Qt.UserRole, ('instance', inst.id))
                 sec_asm.addChild(row)
@@ -1468,7 +1495,12 @@ is an OpenGL widget running inside this framework.
         if isinstance(data, tuple) and data[0] == 'part':
             self.model.setCurrentPart(data[1])
         elif isinstance(data, tuple) and data[0] == 'instance':
-            self.model.set_active_instance(data[1])
+            preserve_pick = self.model.selectOption in (
+                'faces', 'nodes', 'elements', 'point')
+            self.model.set_active_instance(
+                data[1],
+                highlight=not preserve_pick,
+                sync_tree=False)
         elif isinstance(data, tuple) and data[0] == 'constraint':
             self._tree_highlight_faces(
                 self.model.face_specs_for_assembly_constraint(data[1]))
@@ -2026,6 +2058,18 @@ is an OpenGL widget running inside this framework.
                 'Rename instance…',
                 lambda _=False, id_=iid: self._browser_rename_instance_id(id_))
             menu.addSeparator()
+            hidden_pick = iid in getattr(self.viewer, '_hidden_for_selection', set())
+            if hidden_pick:
+                menu.addAction(
+                    'Show for selection',
+                    lambda _=False, id_=iid: self._instance_set_hidden_for_selection(
+                        id_, False))
+            else:
+                menu.addAction(
+                    'Hide for selection',
+                    lambda _=False, id_=iid: self._instance_set_hidden_for_selection(
+                        id_, True))
+            menu.addSeparator()
             is_ground = iid == getattr(self.model, 'assembly_ground_instance_id', None)
             if not is_ground:
                 menu.addAction(
@@ -2086,6 +2130,20 @@ is an OpenGL widget running inside this framework.
         self.statusBar().showMessage('  instance %s %s  ' % (instance_id, state))
         if hasattr(self, 'refreshModelTrees'):
             self.refreshModelTrees()
+
+    def _instance_set_hidden_for_selection(self, instance_id, hidden):
+        self.viewer.set_instance_hidden_for_selection(instance_id, hidden)
+        self._update_assembly_instance_tree_labels()
+        state = 'hidden for selection' if hidden else 'selectable'
+        face_mode = self.model.selectOption == 'faces'
+        if face_mode and self.model.facesSelected:
+            n_faces = len(self.model.selected_faces)
+            self.statusBar().showMessage(
+                '  instance %s %s (%d face(s) still selected)  '
+                % (instance_id, state, n_faces))
+        else:
+            self.statusBar().showMessage(
+                '  instance %s %s  ' % (instance_id, state))
 
     def _instance_set_ground(self, instance_id):
         if not self.model.set_assembly_ground(instance_id):
@@ -2545,6 +2603,7 @@ is an OpenGL widget running inside this framework.
             self._tb_groups(
                 t3,
                 ['seedlines', 'seedpart', 'meshfaces', 'meshpart'],
+                ['touchlock', 'spiderlock'],
             )
         elif mode == 'mesh':
             self._viewer_tool_row4.setVisible(False)
@@ -2568,7 +2627,6 @@ is an OpenGL widget running inside this framework.
                 t3,
                 ['pointmass', 'splitbeams', 'beamorient'],
                 ['material', 'section', 'beamsection', 'applySection'],
-                ['touchlock', 'spiderlock'],
             )
         elif mode == 'solutions':
             self._viewer_tool_row4.setVisible(False)
@@ -3367,10 +3425,6 @@ is an OpenGL widget running inside this framework.
             self.viewer._toggle_pick_debug_volume()
             e.accept()
             return
-        if e.key() == QtCore.Qt.Key_Escape and getattr(self, '_touchlock_face_wizard', None):
-            self._cancel_touchlock_face_wizard()
-            e.accept()
-            return
     def keyReleaseEvent(self, e):
         '''
     Capture the user releasing CTRL, SHIFT
@@ -4108,95 +4162,35 @@ is an OpenGL widget running inside this framework.
     def applyTouchLockConstraint(self):
         '''
         TouchLock between two meshed faces on different assembly instances.
-        Guides face selection in two steps; the first instance is drawn wireframe
-        while picking the second so hidden faces can be selected.
+
+        Select faces first (Shift+click for the second). Use Assembly tree
+        right-click → Hide for selection on instances that block picking.
         '''
         if len(self.model.part_instances) < 2:
             QtWidgets.QMessageBox.information(
                 self, 'Touch Lock',
                 'Add at least two part instances to the assembly first.')
             return
-        self._touchlock_face_wizard = {'step': 1, 'side_a': None}
-        self.viewer.viewAssembly = True
-        self.viewer.viewGeometry = True
-        self.model.selected_faces.clear()
-        self.model.facesSelected = False
-        self.model.selectOption = 'faces'
-        self.viewer._instance_pick_style = {}
-        self.viewer.updateDisplayList()
-        self.viewer.update()
-        QtWidgets.QMessageBox.information(
-            self, 'Touch Lock — step 1 of 2',
-            'Select one face on the FIRST part instance (click or box-select).\n\n'
-            'The first instance will switch to wireframe for step 2 so you can '
-            'pick a face on the second instance even when it is covered.\n\n'
-            'Press Esc to cancel.')
-        self.statusBar().showMessage(
-            '  TouchLock step 1: select face on first instance  ')
-
-    def _touchlock_on_face_picked(self, fkey, face, inst):
-        wiz = getattr(self, '_touchlock_face_wizard', None)
-        if not wiz:
-            return
-        if isinstance(fkey, tuple) and len(fkey) >= 2:
-            iid, fid = fkey[0], int(fkey[1])
-        elif inst is not None:
-            iid, fid = inst.id, int(fkey)
-        else:
-            QtWidgets.QMessageBox.warning(
-                self, 'Touch Lock',
-                'In assembly view, pick a face on a placed part instance.')
-            return
-        if wiz['step'] == 1:
-            wiz['side_a'] = (iid, fid, face)
-            self.model.selected_faces = {(iid, fid): face}
-            self.model.facesSelected = True
-            self.model.selected_geometry_instance_id = iid
-            wiz['step'] = 2
-            self.viewer._instance_pick_style[iid] = 'wireframe'
-            self.model.selectedFeaturesDisplayList()
-            self.viewer.update()
+        parsed, err = self.model._parse_two_assembly_face_selection()
+        if parsed is None:
             QtWidgets.QMessageBox.information(
-                self, 'Touch Lock — step 2 of 2',
-                'The first instance is wireframe; its faces no longer block picking.\n\n'
-                'Select one face on the SECOND part instance.')
+                self, 'Touch Lock',
+                (err or 'Select two faces on different instances.') + '\n\n'
+                'Workflow:\n'
+                '1. Right-click an instance in the Assembly tree → Hide for selection\n'
+                '2. Click the contact face on the visible instance\n'
+                '3. Show for selection on that instance; hide the other if needed\n'
+                '4. Shift+click the second contact face\n'
+                '5. Click TouchLock again')
+            self.viewer.viewAssembly = True
+            self.viewer.viewGeometry = True
+            self.model.selectOption = 'faces'
             self.statusBar().showMessage(
-                '  TouchLock step 2: select face on second instance  ')
+                '  TouchLock: Shift+select two faces on different instances  ')
             return
-        if wiz['step'] == 2:
-            side_a = wiz.get('side_a')
-            if side_a is None:
-                self._cancel_touchlock_face_wizard()
-                return
-            iid_a = side_a[0]
-            if iid == iid_a:
-                QtWidgets.QMessageBox.warning(
-                    self, 'Touch Lock',
-                    'Select a face on a different instance than the first.')
-                return
-            self.model.selected_faces = {
-                (iid_a, int(side_a[1])): side_a[2],
-                (iid, fid): face,
-            }
-            self.model.facesSelected = True
-            self._finish_touchlock_face_wizard()
+        self._show_touchlock_constraint_dialog()
 
-    def _cancel_touchlock_face_wizard(self):
-        if getattr(self, '_touchlock_face_wizard', None):
-            self._touchlock_face_wizard = None
-        self.viewer._instance_pick_style = {}
-        self.viewer.update()
-        self.statusBar().showMessage('  TouchLock cancelled  ')
-
-    def _finish_touchlock_face_wizard(self):
-        self._touchlock_face_wizard = None
-        self.viewer._instance_pick_style = {}
-        self.viewer.update()
-        if not self.model.facesSelected or len(self.model.selected_faces) != 2:
-            QtWidgets.QMessageBox.warning(
-                self, 'Touch Lock', 'Two faces on different instances are required.')
-            return
-
+    def _show_touchlock_constraint_dialog(self):
         dlg = QtWidgets.QDialog(self)
         dlg.setWindowTitle('Touch Lock constraint')
         layout = QtWidgets.QVBoxLayout(dlg)
@@ -4254,6 +4248,8 @@ is an OpenGL widget running inside this framework.
                 return
         method = method_combo.currentData() or 'lagrange'
 
+        self.statusBar().showMessage('  Building TouchLock nodesets...  ')
+        QtWidgets.QApplication.processEvents()
         tc, err = self.model.try_touch_lock_two_selected_faces(
             dofs=dofs, tolerance=tolerance, method=method)
         if tc is None:
@@ -4285,6 +4281,7 @@ is an OpenGL widget running inside this framework.
         )
         self.statusBar().showMessage('  %s  ' % msg)
         print('\n\t%s' % msg)
+
     def createSpider(self):
         print('NOT READY!')
     def applyUniformLoad(self):
