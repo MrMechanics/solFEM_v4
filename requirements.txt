@@ -3,3 +3,5 @@ scipy
 PyQt5
 PyOpenGL
 msgpack
+pypardiso
+matplotlib

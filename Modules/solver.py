@@ -38,6 +38,8 @@ from constraints import *
 from dampings import *
 from tables import *
 from solutions import *
+from linear_solve import configure_solver_threads, pypardiso_available, configured_solver_threads
+from eigen_solve import print_eigen_solver_banner
 
 
 
@@ -71,6 +73,8 @@ by the user.
         self.dampings = {}
         self.tables = {}
         self.solutions = {}
+
+        self._modal_bases = {}
 
         # set up all node / element sets (numeric or named ids)
         for key in inputobj.nodesets:
@@ -138,11 +142,13 @@ by the user.
                 inputobj.elements[key]['nodes'][node] = \
                     self.nodes[inputobj.elements[key]['nodes'][node]]
         fe_only = getattr(self, '_fe_static_only', False)
+        if fe_only:
+            from fe_solver import FE_ELEMENT_TYPES
         for key in inputobj.elements:
             etype = inputobj.elements[key]['type']
-            if fe_only and etype not in ('TET4N', 'TET10N'):
-                print('\n\tERROR: FE solver (v1) does not support element type:', etype)
-                raise RuntimeError('Unsupported element type for FE solver (v1)')
+            if fe_only and etype not in FE_ELEMENT_TYPES:
+                print('\n\tERROR: FE solver does not support element type:', etype)
+                raise RuntimeError('Unsupported element type for FE solver')
             if etype in ['TRI6N', 'QUAD4N', 'QUAD8N', \
                          'TET10N', 'HEX8N', 'HEX20N']:
                 self.elements[key] = globals()[inputobj.elements[key]['type']](key, \
@@ -379,6 +385,15 @@ by the user.
             [self.meshes[mesh].NFAT, self.meshes[mesh].NFMT, self.meshes[mesh].nDOFs] = \
                                             self.nodeFreedomMapTable(self.meshes[mesh].nodes)
             self.meshes[mesh].K = []
+            try:
+                from linear_solve import configured_solver_threads
+                nthr = configured_solver_threads()
+            except Exception:
+                nthr = None
+            if nthr is not None and nthr > 1:
+                print(
+                    '\tParallel assembly enabled (%d workers, %d elements)'
+                    % (nthr, len(self.meshes[mesh].elements)))
             self.assembleStiffnessMatrix(self.meshes[mesh])
             self.meshes[mesh].needMassMatrix = False
             for solution in self.meshes[mesh].solutions:
@@ -410,8 +425,8 @@ by the user.
             # mass matrices to save time and memory
             for solution in self.meshes[mesh].solutions:
                 if getattr(self, '_fe_static_only', False):
-                    if inputobj.solutions[solution]['type'] not in (
-                            'Static', 'Eigenmodes'):
+                    from fe_solver import FE_SOLUTION_TYPES
+                    if inputobj.solutions[solution]['type'] not in FE_SOLUTION_TYPES:
                         skipped = getattr(self, '_fe_skipped_solutions', None)
                         if skipped is not None and solution not in skipped:
                             skipped.append(solution)
@@ -457,6 +472,21 @@ by the user.
                     print('\n\n    |------^------^------^------^------^------^------|')
                     print('\tStarting solution:', solution, '(Static)')
                     print('    |------^------^------^------^------^------^------|\n')
+                    configure_solver_threads()
+                    if pypardiso_available():
+                        nthr = configured_solver_threads()
+                        if nthr is not None:
+                            print(
+                                '\tStatic solver: pypardiso / MKL PARDISO (%d processors)'
+                                % nthr)
+                        else:
+                            print(
+                                '\tStatic solver: pypardiso / MKL PARDISO '
+                                '(default processor count)')
+                    else:
+                        print(
+                            '\tStatic solver: pypardiso not available, '
+                            'using SciPy SuperLU')
                     print('\tApplying multipoint constraints...')
                     self.solutions[solution].applyConstraints()
                     print('\tApplying boundary conditions...')
@@ -481,12 +511,22 @@ by the user.
                     print('\n\n    |------^------^------^------^------^------^------|')
                     print('       Starting solution:', solution, '(Eigenmodes)')
                     print('    |------^------^------^------^------^------^------|\n')
+                    configure_solver_threads()
+                    print_eigen_solver_banner()
                     print('\tApplying multipoint constraints...')
                     self.solutions[solution].applyConstraints()
                     print('\tApplying boundary conditions...')
                     self.solutions[solution].applyBoundaryConditions()
                     print('\tCalculating eigenmodes...')
                     self.solutions[solution].calcEigenvalues()
+                    from modal_basis import build_modal_basis_from_state
+                    from modes_io import default_modes_path, save_modes_file
+                    basis = build_modal_basis_from_state(
+                        self.solutions[solution], solution)
+                    basis.apply_to_solution(self.solutions[solution])
+                    self._modal_bases[solution] = basis
+                    modes_path = default_modes_path(self.name, solution)
+                    save_modes_file(modes_path, basis, deck_name=self.name)
                     print('\tWriting results to file...')
                     self.solutions[solution].writeResults(self.name)
                     sol_time_stop = time.time()
@@ -505,9 +545,16 @@ by the user.
                     self.solutions[solution].applyBoundaryConditions()
                     print('\tAssembling load vector...')
                     self.solutions[solution].assembleLoadVector()
-                    print('\tCalculating eigenmodes...')
-                    self.solutions[solution].calcEigenvalues()
-                    print('\tCalculating displacements...')
+                    modes_source = inputobj.solutions[solution].get('modes_source')
+                    basis, restarted = self.solutions[solution].ensure_modal_basis(
+                        self.name,
+                        self._modal_bases,
+                        modes_source=modes_source)
+                    if not restarted:
+                        configure_solver_threads()
+                        print_eigen_solver_banner()
+                    self._modal_bases[basis.source_solution] = basis
+                    print('\tCalculating modal response...')
                     self.solutions[solution].calcDisplacements()
                     print('\tWriting results to file...')
                     self.solutions[solution].writeResults(self.name)
@@ -625,32 +672,25 @@ by the user.
         return [NFAT, NFMT, nDOFs]
 
 
-    def assembleStiffnessMatrix(self,mesh):
+    def assembleStiffnessMatrix(self, mesh):
         '''
     Assemble the global stiffness matrix. First set up
     element freedom tables for each element using self.NFAT
     and self.NFMT as input. Then merge all element stiffness
-    matrices into mesh.K matrix using their element 
+    matrices into mesh.K matrix using their element
     freedom tables.
     '''
-        row = []
-        col = []
-        data = []
-        for i in mesh.elements:
-            mesh.elements[i].elementFreedomTable(mesh.NFAT,mesh.NFMT)
-            mesh.elements[i].calcStiffnessMatrix()
-            elmDOFs = len(mesh.elements[i].K)
-            for j in range(elmDOFs):
-                for k in range(elmDOFs):
-                    row.append(mesh.elements[i].EFT[k])
-                    col.append(mesh.elements[i].EFT[j])
-                    data.append(mesh.elements[i].K[j][k])
+        from parallel_assembly import assemble_stiffness_matrix
 
-        mesh.K = sp.coo_matrix((np.array(data),(np.array(row),np.array(col))),shape=(mesh.nDOFs,mesh.nDOFs))
-        mesh.K = mesh.K.tocsc()
+        assemble_stiffness_matrix(mesh)
+        n_workers = getattr(mesh, '_assembly_stiffness_workers', 1)
+        if n_workers > 1:
+            print(
+                '\tStiffness assembly: %d worker threads (%d elements)'
+                % (n_workers, len(mesh.elements)))
 
 
-    def assembleMassMatrix(self,mesh):
+    def assembleMassMatrix(self, mesh):
         '''
     Assemble the global mass matrix by merging
     all element mass matrices into mesh.M matrix
@@ -658,24 +698,15 @@ by the user.
     only has values on the diagonal and is
     therefore stored as a vector to save memory.
     '''
-        print('\n\tAssembling mass matrix...')
-        mesh.M = np.zeros(mesh.nDOFs)
-        mesh.totalMass = [0., 0., 0., 0., 0., 0.]
+        from parallel_assembly import assemble_mass_matrix
 
-        for i in mesh.elements:
-            mesh.elements[i].calcMassMatrix()
-            elmDOFs = len(mesh.elements[i].M)
-            m = 0
-            for k in range(6):
-                if mesh.elements[i].EFS[0][k] == 1:
-                    m += 1
-            k = 0
-            for j in range(elmDOFs):
-                mesh.M[mesh.elements[i].EFT[j]] += mesh.elements[i].M[j][j]
-                mesh.totalMass[k] += mesh.elements[i].M[j][j]
-                k += 1
-                if k == m:
-                    k = 0
+        print('\n\tAssembling mass matrix...')
+        assemble_mass_matrix(mesh)
+        n_workers = getattr(mesh, '_assembly_mass_workers', 1)
+        if n_workers > 1:
+            print(
+                '\tMass assembly: %d worker threads (%d elements)'
+                % (n_workers, len(mesh.elements)))
         if mesh.totalMass[0] == mesh.totalMass[1]:
             print('\tTotal Mass: %.4E' % (mesh.totalMass[0]))
         else:

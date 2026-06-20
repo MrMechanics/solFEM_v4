@@ -1,13 +1,10 @@
 # -*- coding: utf-8 -*-
 """
-Finite-element solver (v1) for solid static and eigenmode analysis.
+Finite-element solver entry point used by the viewFEM interfacer.
 
-Scope: ``TET4N`` / ``TET10N``, ``Static`` and ``Eigenmodes`` solutions, named or
-numeric nodesets and elementsets, ``Displacement`` boundaries, ``Force`` /
-``ForceConcentrated`` / ``Gravity`` loads, and ``TouchLock`` constraints.
-
-Reuses assembly and solution kernels from :mod:`solver` and element classes
-from ``Objects/``.
+Runs the same kernels as the legacy CLI :class:`solver.Solver` for all
+standard element and solution types defined in ``Objects/elements.py`` and
+``Objects/solutions.py``.
 """
 
 from __future__ import annotations
@@ -19,8 +16,13 @@ sys.path.insert(1, '../Objects')
 from sol_sets import resolve_elementset, resolve_nodeset
 from solver import Solver
 
-FE_ELEMENT_TYPES = frozenset({'TET4N', 'TET10N'})
-FE_SOLUTION_TYPES = frozenset({'Static', 'Eigenmodes'})
+# Element types that can be instantiated from a *.sol deck (excludes stubs).
+FE_ELEMENT_TYPES = frozenset({
+    'ROD2N2D', 'BEAM2N2D', 'TRI3N', 'TRI6N', 'QUAD4N', 'QUAD8N',
+    'ROD2N', 'BEAM2N', 'TET4N', 'TET10N', 'HEX8N', 'HEX20N',
+})
+
+FE_SOLUTION_TYPES = frozenset({'Static', 'Eigenmodes', 'ModalDynamic'})
 
 
 class FESolverError(Exception):
@@ -37,15 +39,15 @@ def validate_fe_input(inputobj):
         if sol.get('type') in FE_SOLUTION_TYPES]
     if not supported:
         raise FESolverError(
-            'No Static or Eigenmodes solution found. The FE solver (v1) '
-            'supports Static and Eigenmodes analysis only.')
+            'No supported analysis found. The solver supports Static, '
+            'Eigenmodes, and ModalDynamic solutions.')
 
     unsupported_solutions = [
         name for name, sol in inputobj.solutions.items()
         if sol.get('type') not in FE_SOLUTION_TYPES]
     if unsupported_solutions:
         print(
-            '\n\tFE solver (v1) will skip unsupported solution(s): %s'
+            '\n\tSolver will skip unsupported solution type(s): %s'
             % ', '.join(unsupported_solutions))
 
     bad_elements = [
@@ -53,11 +55,9 @@ def validate_fe_input(inputobj):
         if ed.get('type') not in FE_ELEMENT_TYPES]
     if bad_elements:
         raise FESolverError(
-            'Unsupported element type(s) for FE solver (v1). '
-            'Only TET4N and TET10N are allowed; found %d other element(s), '
-            'e.g. %s.' % (
-                len(bad_elements),
-                inputobj.elements[bad_elements[0]]['type']))
+            'Unsupported element type(s): found %d element(s) with type '
+            'outside the supported set, e.g. %s.'
+            % (len(bad_elements), inputobj.elements[bad_elements[0]]['type']))
 
     if not inputobj.nodes:
         raise FESolverError('No nodes in model.')
@@ -67,7 +67,7 @@ def validate_fe_input(inputobj):
 
 class FESolver(Solver):
     """
-    Static / eigenmodes solid solver using named or numeric sets in ``*.sol``.
+    Full FE solver using named or numeric sets in ``*.sol``.
 
     Parameters
     ----------
@@ -77,18 +77,47 @@ class FESolver(Solver):
 
     def __init__(self, inputobj):
         validate_fe_input(inputobj)
-        self._fe_static_only = True
         self._fe_skipped_solutions = []
         super().__init__(inputobj)
         if self._fe_skipped_solutions:
             print(
-                '\n\tSkipped (not Static / Eigenmodes): %s'
+                '\n\tSkipped (unsupported type): %s'
                 % ', '.join(self._fe_skipped_solutions))
 
 
-def run_fe_solver(path):
+def sol_file_includes_static(path):
+    """True when *path* defines at least one Static solution."""
+    from reader import SolFileData
+
+    inputobj = SolFileData(path)
+    if inputobj.input_error:
+        return False
+    return any(
+        sol.get('type') == 'Static'
+        for sol in inputobj.solutions.values())
+
+
+def sol_file_needs_processor_prompt(path):
+    """True when *path* includes Static, Eigenmodes, or ModalDynamic."""
+    from reader import SolFileData
+
+    inputobj = SolFileData(path)
+    if inputobj.input_error:
+        return False
+    return any(
+        sol.get('type') in ('Static', 'Eigenmodes', 'ModalDynamic')
+        for sol in inputobj.solutions.values())
+
+
+def run_fe_solver(path, num_threads=None):
     """Parse *path* and run :class:`FESolver`. Returns the solver instance."""
     from reader import SolFileData
+    from linear_solve import configure_solver_threads, configured_solver_threads
+
+    if num_threads is not None:
+        configure_solver_threads(num_threads)
+    elif configured_solver_threads() is None:
+        configure_solver_threads()
 
     inputobj = SolFileData(path)
     if inputobj.input_error:
@@ -96,7 +125,7 @@ def run_fe_solver(path):
     types = sorted({
         sol.get('type') for sol in inputobj.solutions.values()
         if sol.get('type') in FE_SOLUTION_TYPES})
-    label = ' / '.join(types) if types else 'Static'
-    print('\n\n\tFE Solver v1 (TET4N / TET10N, %s)' % label)
+    label = ' / '.join(types) if types else 'FE'
+    print('\n\n\tFE Solver (%s)' % label)
     print('\t----------------------------------------\n')
     return FESolver(inputobj)

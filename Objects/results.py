@@ -81,6 +81,7 @@ class OutResultsSession(object):
         self._eigen_runtime_cache = {}
         self._eigen_runtime_key = None
         self._results_build_key = None
+        self.modal_dynamics = {}
 
     def mark_display_dirty(self):
         self._display_dirty = True
@@ -91,6 +92,13 @@ class OutResultsSession(object):
 
     def is_eigenmodes(self, solution_name=None):
         return self.solution_type(solution_name) == 'Eigenmodes'
+
+    def is_modaldynamic(self, solution_name=None):
+        return self.solution_type(solution_name) == 'ModalDynamic'
+
+    def modal_data(self, solution_name=None):
+        name = solution_name or self.active_solution
+        return (self.modal_dynamics or {}).get(name) or {}
 
     def eigenfrequencies(self, solution_name=None):
         name = solution_name or self.active_solution
@@ -143,6 +151,51 @@ CONTOUR_COLORS = [
 CONTOUR_UNDER_COLOR = (0.82, 0.82, 0.82)  # light grey
 CONTOUR_OVER_COLOR = (0.25, 0.25, 0.25)   # dark grey
 _BEAM_TYPES = frozenset(['ROD2N2D', 'ROD2N', 'BEAM2N2D', 'BEAM2N'])
+
+# Local corner-node index pairs for wireframe drawing (all element types).
+_ELEMENT_DISPLAY_EDGES = {
+    'ROD2N2D': ((0, 1),),
+    'ROD2N': ((0, 1),),
+    'BEAM2N2D': ((0, 1),),
+    'BEAM2N': ((0, 1),),
+    'TRI3N': ((0, 1), (1, 2), (2, 0)),
+    'TRI6N': ((0, 1), (1, 2), (2, 0)),
+    'QUAD4N': ((0, 1), (1, 2), (2, 3), (3, 0)),
+    'QUAD8N': tuple((i, (i + 1) % 8) for i in range(8)),
+    'TET4N': ((0, 1), (1, 2), (2, 0), (0, 3), (1, 3), (2, 3)),
+    'TET10N': ((0, 1), (1, 2), (2, 0), (0, 3), (1, 3), (2, 3)),
+    'HEX8N': (
+        (0, 1), (1, 2), (2, 3), (3, 0),
+        (4, 5), (5, 6), (6, 7), (7, 4),
+        (0, 4), (1, 5), (2, 6), (3, 7),
+    ),
+    'HEX20N': (
+        (0, 1), (1, 2), (2, 3), (3, 0),
+        (4, 5), (5, 6), (6, 7), (7, 4),
+        (0, 4), (1, 5), (2, 6), (3, 7),
+    ),
+}
+
+
+def mesh_display_edges(mesh):
+    """Unique edges for every element in *mesh* (wireframe / eigen animation)."""
+    cached = getattr(mesh, '_cached_display_edges', None)
+    if cached is not None:
+        return cached
+    edges = set()
+    for el in mesh.elements.values():
+        et = getattr(el, 'type', '')
+        pairs = _ELEMENT_DISPLAY_EDGES.get(et)
+        if not pairs:
+            continue
+        nnums = [int(nd.number) for nd in el.nodes]
+        for i, j in pairs:
+            if i >= len(nnums) or j >= len(nnums):
+                continue
+            a, b = nnums[i], nnums[j]
+            edges.add((min(a, b), max(a, b)))
+    mesh._cached_display_edges = edges
+    return edges
 
 
 def contour_rgb(t):
@@ -497,6 +550,22 @@ STATIC_DISPLAY_FIELDS = (
 
 STRESS_SUBRESULTS = ('VonMises', 'MaxPrinc', 'MinPrinc', 'MaxShear')
 
+MODAL_PLOT_KINDS = (
+    ('displacement', 'X', 'Relative displacement Ux'),
+    ('displacement', 'Y', 'Relative displacement Uy'),
+    ('displacement', 'Z', 'Relative displacement Uz'),
+    ('velocity', 'X', 'Velocity Vx'),
+    ('velocity', 'Y', 'Velocity Vy'),
+    ('velocity', 'Z', 'Velocity Vz'),
+    ('acceleration', 'X', 'Acceleration Ax'),
+    ('acceleration', 'Y', 'Acceleration Ay'),
+    ('acceleration', 'Z', 'Acceleration Az'),
+    ('stress', 'VonMises', 'Von Mises stress'),
+    ('stress', 'MaxPrinc', 'Max principal stress'),
+    ('stress', 'MinPrinc', 'Min principal stress'),
+    ('stress', 'MaxShear', 'Max shear stress'),
+)
+
 
 def _normalize_displacement_subresult(subresult):
     """Map toolbar / legacy names to a displacement component key."""
@@ -743,7 +812,7 @@ def ensure_eigenmode_runtime_cache(session, mesh, solution_name, mode_index):
         mode[i, 2] = float(tz)
 
     edge_pairs = []
-    for i, j in boundary_edges_from_volume_mesh(mesh):
+    for i, j in mesh_display_edges(mesh):
         ii = idx_of.get(int(i))
         jj = idx_of.get(int(j))
         if ii is None or jj is None:
@@ -1088,37 +1157,66 @@ def mesh_from_solver(solver):
     return mesh
 
 
+def _pick_default_active_solution(names, solution_meta, mesh, modal_dynamics=None):
+    """Prefer Static, then ModalDynamic with data, then displacement, then Eigenmodes."""
+    modal_dynamics = modal_dynamics or {}
+    for name in names:
+        if (solution_meta.get(name) or {}).get('type') == 'Static':
+            if _solution_has_displacement(mesh, name):
+                return name
+    for name in names:
+        if (solution_meta.get(name) or {}).get('type') == 'ModalDynamic':
+            if modal_dynamics.get(name):
+                return name
+    for name in names:
+        if _solution_has_displacement(mesh, name):
+            return name
+    for name in names:
+        if (solution_meta.get(name) or {}).get('type') == 'Eigenmodes':
+            return name
+    return names[0]
+
+
+def _collect_solution_names(payload, mesh):
+    """Deck order first, then any extra keys stored on nodes/elements."""
+    names = []
+    seen = set()
+    for name in (payload.get('solutions') or {}):
+        sk = str(name)
+        if sk not in seen:
+            names.append(sk)
+            seen.add(sk)
+    for node in mesh.nodes.values():
+        for key in (getattr(node, 'solutions', {}) or {}):
+            sk = str(key)
+            if sk not in seen:
+                names.append(sk)
+                seen.add(sk)
+    for el in mesh.elements.values():
+        for key in (getattr(el, 'solutions', {}) or {}):
+            sk = str(key)
+            if sk not in seen:
+                names.append(sk)
+                seen.add(sk)
+    return names if names else ['Solution']
+
+
 def session_from_msgpack_payload(payload, path=''):
     if not payload.get('meshes'):
         raise ValueError('No mesh data in .out file.')
     mesh_rec = payload['meshes'][0]
     mesh = mesh_from_out_mesh_record(mesh_rec)
-    names = list((payload.get('solutions') or {}).keys())
-    if not names:
-        for node in mesh.nodes.values():
-            names.extend(node.solutions.keys())
-        names = sorted(set(names))
-    if not names:
-        names = ['Solution']
-    active = None
-    for name in names:
-        if (payload.get('solutions') or {}).get(name, {}).get('type') == 'Eigenmodes':
-            active = name
-            break
-    if active is None:
-        for name in names:
-            if _solution_has_displacement(mesh, name):
-                active = name
-                break
-    if active is None:
-        active = names[0]
-    model_name = payload.get('name') or os.path.splitext(os.path.basename(path))[0]
+    names = _collect_solution_names(payload, mesh)
     solution_meta = payload.get('solutions') or {}
+    active = _pick_default_active_solution(
+        names, solution_meta, mesh, payload.get('modal_dynamics'))
+    model_name = payload.get('name') or os.path.splitext(os.path.basename(path))[0]
     nfmt = getattr(mesh, 'NFMT', None) or mesh_rec.get('NFMT')
     nfmt_map = {int(k): int(v) for k, v in (nfmt or {}).items()}
     session = OutResultsSession(
         path, model_name, mesh, names, active,
         solution_meta=solution_meta, nfmt=nfmt_map)
+    session.modal_dynamics = dict(payload.get('modal_dynamics') or {})
     _attach_results_sets(session, payload, path)
     return session
 
@@ -1142,7 +1240,6 @@ def session_from_legacy_solver(solver, path=''):
         names = sorted(set(names))
     if not names:
         names = ['Solution']
-    active = names[0]
     solution_meta = {}
     mesh_obj = None
     for mid, m in solver.meshes.items():
@@ -1153,7 +1250,6 @@ def session_from_legacy_solver(solver, path=''):
         stype = getattr(sol, 'type', '')
         meta = {'type': stype}
         if stype == 'Eigenmodes':
-            active = name
             if hasattr(sol, 'storeNodalEigenmodesForExport'):
                 has_modes = False
                 for node in mesh.nodes.values():
@@ -1169,6 +1265,13 @@ def session_from_legacy_solver(solver, path=''):
             meta['modeshapes'] = int(
                 req.get('modeshapes', len(meta['eigenfrequencies'])))
         solution_meta[name] = meta
+    try:
+        from modal_dynamic_io import attach_modal_exports_to_solver
+        modal_exports = attach_modal_exports_to_solver(solver)
+    except Exception:
+        modal_exports = {}
+    active = _pick_default_active_solution(
+        names, solution_meta, mesh, modal_exports)
     if mesh_obj is not None and getattr(mesh_obj, 'NFMT', None):
         mesh.NFMT = dict(mesh_obj.NFMT)
     model_name = getattr(solver, 'name', None) or os.path.splitext(os.path.basename(path))[0]
@@ -1176,6 +1279,7 @@ def session_from_legacy_solver(solver, path=''):
         path, model_name, mesh, names, active,
         solution_meta=solution_meta,
         nfmt=getattr(mesh, 'NFMT', {}))
+    session.modal_dynamics = modal_exports
     payload = {
         'format': 'finiteelement-out',
         'name': model_name,
@@ -1287,10 +1391,7 @@ def _delete_display_lists(part, keys, session=None):
 
 def build_undeformed_wireframe_list(mesh, colors):
     """Ghost wireframe at original coordinates."""
-    edge_set = getattr(mesh, '_cached_boundary_edges', None)
-    if edge_set is None:
-        edge_set = boundary_edges_from_volume_mesh(mesh)
-        mesh._cached_boundary_edges = edge_set
+    edge_set = mesh_display_edges(mesh)
     dl = glGenLists(1)
     glNewList(dl, GL_COMPILE)
     c = colors.get('element_lines_pre', (0.5, 0.5, 0.5))
@@ -1312,10 +1413,7 @@ def build_undeformed_wireframe_list(mesh, colors):
 
 
 def build_deformed_wireframe_list(mesh, solution_name, scale_factor, colors, session=None):
-    edge_set = getattr(mesh, '_cached_boundary_edges', None)
-    if edge_set is None:
-        edge_set = boundary_edges_from_volume_mesh(mesh)
-        mesh._cached_boundary_edges = edge_set
+    edge_set = mesh_display_edges(mesh)
     dl = glGenLists(1)
     glNewList(dl, GL_COMPILE)
     c = colors.get('element_lines_post', colors.get('element_lines_pre', (0.2, 0.2, 0.25)))
@@ -1338,10 +1436,7 @@ def build_deformed_wireframe_list(mesh, solution_name, scale_factor, colors, ses
 
 def build_eigenmode_wireframe_list(mesh, solution_name, mode_index, move, colors):
     """Boundary wireframe for one eigenmode animation frame."""
-    edge_set = getattr(mesh, '_cached_boundary_edges', None)
-    if edge_set is None:
-        edge_set = boundary_edges_from_volume_mesh(mesh)
-        mesh._cached_boundary_edges = edge_set
+    edge_set = mesh_display_edges(mesh)
     dl = glGenLists(1)
     glNewList(dl, GL_COMPILE)
     c = colors.get('element_lines_post', (0.15, 0.45, 0.75))
@@ -1829,6 +1924,12 @@ def attach_results_to_model(model, session, part):
             'solution': session.active_solution,
             'result': 'modeshapes',
             'subresult': 'Mode1',
+        }
+    elif session.is_modaldynamic(session.active_solution):
+        model.currentResults = {
+            'solution': session.active_solution,
+            'result': 'modaldynamic',
+            'subresult': '',
         }
     else:
         sol = resolve_results_solution_name(session, session.mesh, model)

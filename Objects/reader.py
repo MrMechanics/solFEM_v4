@@ -17,6 +17,13 @@ from timeit import time
 
 from sol_sets import expand_id_ranges, parse_result_spec_from_line, parse_set_id
 
+# Lines that begin model definition (end of an ignored SOLUTION block in INCLUDE).
+_MODEL_LINE_KEYWORDS = frozenset({
+    'MATERIAL', 'SECTION', 'CONSTRAINT', 'BOUNDARY', 'LOAD', 'DAMPING',
+    'TABLE', 'SET_NODES', 'SET_ELEMENTS', 'NODE', 'ELEMENT', 'BEAMORIENT',
+    'INCLUDE',
+})
+
 
 
 
@@ -582,7 +589,7 @@ Class for input read from *.sol-files. This object
 reads the data from the *.sol-file into a format that
 is accessible to the FEModel object.
 '''
-    def __init__(self,inputfile):
+    def __init__(self, inputfile, skip_solutions=False, quiet=False):
 
         self.name = inputfile[:-4]
         for i in range(len(inputfile)):
@@ -605,9 +612,10 @@ is accessible to the FEModel object.
         self.solutions = {}
 
         read_file_start = time.time()
-        print('\n\tReading input file:', self.name, '...', end=' ')
-        self.input_error = self.readInput(inputfile)
-        if self.input_error == False:
+        if not quiet:
+            print('\n\tReading input file:', self.name, '...', end=' ')
+        self.input_error = self.readInput(inputfile, skip_solutions=skip_solutions, quiet=quiet)
+        if self.input_error == False and not quiet:
             read_file_stop = time.time()
             self.read_time = read_file_stop - read_file_start
             print('%.3f seconds\n' % (self.read_time))
@@ -619,8 +627,48 @@ is accessible to the FEModel object.
             self.solutions[solution_name]['results'].setdefault(
                 result_key, {}).update(spec)
 
+    def _init_empty_sol_containers(self):
+        self.nodes = {}
+        self.nodesets = {}
+        self.elements = {}
+        self.elementsets = {}
+        self.materials = {}
+        self.meshes = {}
+        self.sections = {}
+        self.beamOrients = {}
+        self.loads = {}
+        self.boundaries = {}
+        self.constraints = {}
+        self.dampings = {}
+        self.tables = {}
+        self.solutions = {}
 
-    def readInput(self,inputfile):
+    def _merge_include(self, include_ref, base_dir):
+        """Merge model data from another ``*.sol``; SOLUTION/RESULTS are ignored."""
+        path = include_ref
+        if not os.path.isabs(path):
+            path = os.path.join(base_dir, include_ref)
+        path = os.path.normpath(path)
+        if not os.path.isfile(path):
+            print('\n\tERROR: INCLUDE file not found: %s' % path)
+            return True
+        sub = SolFileData.__new__(SolFileData)
+        sub.name = os.path.splitext(os.path.basename(path))[0]
+        sub._init_empty_sol_containers()
+        sub.input_error = sub.readInput(path, skip_solutions=True, quiet=True)
+        if sub.input_error:
+            return True
+        for key in (
+                'nodes', 'nodesets', 'elements', 'elementsets', 'materials',
+                'sections', 'beamOrients', 'loads', 'boundaries', 'constraints',
+                'dampings', 'tables', 'meshes'):
+            self.__dict__[key].update(sub.__dict__[key])
+        print('\n\tIncluded model data from: %s (SOLUTION/RESULTS ignored)'
+              % os.path.basename(path))
+        return False
+
+
+    def readInput(self, inputfile, skip_solutions=False, quiet=False):
         '''
     Read nodes, materials, element sections,
     elements, boundary conditions, loads and
@@ -637,14 +685,32 @@ is accessible to the FEModel object.
             current_results = ''
             input_error = False
             line_number = 1
+            base_dir = os.path.dirname(os.path.abspath(inputfile))
+            skip_solution_block = False
 
             for eachLine in fobj:
 
                 line = [x.strip() for x in eachLine.split(',')]
+                if skip_solutions and skip_solution_block:
+                    if line and line[0] in _MODEL_LINE_KEYWORDS:
+                        skip_solution_block = False
+                    else:
+                        line_number += 1
+                        continue
                 if line[0] == '':
                     pass
                 elif(line[0][0] == '#'):
                     pass
+                elif line[0] == 'INCLUDE':
+                    if len(line) < 2 or not line[1].strip():
+                        print('\n\tERROR: (line number '+str(line_number)+')')
+                        print('\tINCLUDE requires a file path.')
+                        input_error = True
+                        break
+                    inc_ref = ','.join(line[1:]).strip()
+                    if self._merge_include(inc_ref, base_dir):
+                        input_error = True
+                        break
                 elif(line[0] == 'NODE'):
                     self.nodes[int(line[1])] = {'coord':[float(x) for x in line[2:]]}
 
@@ -900,12 +966,17 @@ is accessible to the FEModel object.
                         break
 
                 elif(line[0] == 'SOLUTION'):
+                    if skip_solutions:
+                        skip_solution_block = True
+                        line_number += 1
+                        continue
                     self.solutions[line[1]] = {'type':line[2],
                                                'meshes': {},
                                                'constraints': [],
                                                'loads': [],
                                                'boundaries': [],
                                                'dampings': [],
+                                               'modes_source': None,
                                                'results': {} }
                     current_solution = line[1]
                     self.meshes[current_solution] = 'all'
@@ -963,6 +1034,19 @@ is accessible to the FEModel object.
                         break
                     else:
                         self.solutions[current_solution]['dampings'].append(line[1])
+
+                elif(line[0] == 'MODES'):
+                    if current_solution == '':
+                        print('\n\tERROR: (line number '+str(line_number)+')')
+                        print('\tMODES need to be specified AFTER the SOLUTION they are used in!')
+                        input_error = True
+                        break
+                    else:
+                        if len(line) >= 3 and line[1].lower() == 'file':
+                            self.solutions[current_solution]['modes_source'] = [
+                                'file', ' '.join(line[2:]).strip()]
+                        else:
+                            self.solutions[current_solution]['modes_source'] = line[1]
 
                 elif(line[0] == 'RESULTS'):
                     if current_solution == '':
@@ -1269,7 +1353,10 @@ is accessible to the FEModel object.
                     # check that results requested are
                     # supported for solution type
                     for result in self.solutions[sol]['results']:
-                        if result not in ['displacement', 'velocity', 'acceleration', 'frf_accel', 'srs_accel', 'modeshapes']:
+                        if result not in [
+                                'displacement', 'velocity', 'acceleration',
+                                'frf_accel', 'srs_accel', 'modeshapes',
+                                'stress', 'strain']:
                             print('\n\tERROR:\n\t'+result+' not supported for solution type '+self.solutions[sol]['type'])
                             input_error = True
 

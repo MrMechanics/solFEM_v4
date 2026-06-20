@@ -135,63 +135,39 @@ and generates results as requested.
 			for DOF in self.boundaries[bound].fixed:
 				self.fixedDOFs[DOF] = self.boundaries[bound].fixed[DOF]
 
-		if hasattr(self,'K_mpc'):
-			self.index11 = []
-			for DOF in range(self.mesh.nDOFs+len(self.MPCs)):
-				if DOF not in self.fixedDOFs:
-					self.index11.append(DOF)
-			for DOF in sorted(self.fixedDOFs.keys()):
-				self.index11.append(DOF)
+		from matrix_partition import partition_constrained_system
 
-			self.K_11 = self.K_mpc[self.index11[:(self.mesh.nDOFs+len(self.MPCs)-len(self.fixedDOFs))],:] \
-									[:,self.index11[:(self.mesh.nDOFs+len(self.MPCs)-len(self.fixedDOFs))]]
-			self.K_12 = self.K_mpc[self.index11,:][:,self.index11][range(0,self.mesh.nDOFs+len(self.MPCs)-len(self.fixedDOFs)),:] \
-									[:,range(self.mesh.nDOFs+len(self.MPCs)-len(self.fixedDOFs),self.mesh.nDOFs+len(self.MPCs))]
-			if self.type in ['Eigenmodes', 'ModalDynamic']:
-				if len(self.fixedDOFs) > 0:
-					self.K_22 = self.K_mpc[self.index11,:][:,self.index11][range(self.mesh.nDOFs+len(self.MPCs)-len(self.fixedDOFs),self.mesh.nDOFs+len(self.MPCs)),:] \
-											[:,range(self.mesh.nDOFs+len(self.MPCs)-len(self.fixedDOFs),self.mesh.nDOFs+len(self.MPCs))]
+		if hasattr(self, 'K_mpc'):
+			n_dof = self.mesh.nDOFs + len(self.MPCs)
+			K_src = self.K_mpc
 		else:
-			self.index11 = []
-			for DOF in range(self.mesh.nDOFs):
-				if DOF not in self.fixedDOFs:
-					self.index11.append(DOF)
-			for DOF in sorted(self.fixedDOFs.keys()):
-				self.index11.append(DOF)
+			n_dof = self.mesh.nDOFs
+			K_src = self.mesh.K
 
-			self.K_11 = self.mesh.K[self.index11[:(self.mesh.nDOFs-len(self.fixedDOFs))],:] \
-									[:,self.index11[:(self.mesh.nDOFs-len(self.fixedDOFs))]]
-			self.K_12 = self.mesh.K[self.index11,:][:,self.index11][range(0,self.mesh.nDOFs-len(self.fixedDOFs)),:] \
-									[:,range(self.mesh.nDOFs-len(self.fixedDOFs),self.mesh.nDOFs)]
-			if self.type in ['Eigenmodes', 'ModalDynamic']:
-				if len(self.fixedDOFs) > 0:
-					self.K_22 = self.mesh.K[self.index11,:][:,self.index11][range(self.mesh.nDOFs-len(self.fixedDOFs),self.mesh.nDOFs),:] \
-											[:,range(self.mesh.nDOFs-len(self.fixedDOFs),self.mesh.nDOFs)]
-
-		if self.mesh.needMassMatrix == True:
-			if hasattr(self,'K_mpc'):
-				M = self.mesh.M
-				M = np.append(M,np.zeros(len(self.MPCs)))
-				M = sp.diags(M,0)
-				M = M.tocsc()
-				self.M_11 = M[self.index11[:(self.mesh.nDOFs+len(self.MPCs)-len(self.fixedDOFs))],:] \
-								[:,self.index11[:(self.mesh.nDOFs+len(self.MPCs)-len(self.fixedDOFs))]]
-				if self.type in ['Eigenmodes', 'ModalDynamic']:
-					if len(self.fixedDOFs) > 0:
-						self.M_12 = M[self.index11,:][:,self.index11][range(0,self.mesh.nDOFs+len(self.MPCs)-len(self.fixedDOFs)),:] \
-											[:,range(self.mesh.nDOFs+len(self.MPCs)-len(self.fixedDOFs),self.mesh.nDOFs+len(self.MPCs))]
-						self.M_22 = M[self.index11,:][:,self.index11][range(self.mesh.nDOFs+len(self.MPCs)-len(self.fixedDOFs),self.mesh.nDOFs+len(self.MPCs)),:] \
-											[:,range(self.mesh.nDOFs+len(self.MPCs)-len(self.fixedDOFs),self.mesh.nDOFs+len(self.MPCs))]
+		need_blocks = self.type in (
+			'Static', 'StaticPlastic', 'Eigenmodes', 'ModalDynamic')
+		mass_diag = None
+		if self.mesh.needMassMatrix:
+			if hasattr(self, 'K_mpc'):
+				mass_diag = np.append(
+					np.asarray(self.mesh.M, dtype=np.float64).ravel(),
+					np.zeros(len(self.MPCs), dtype=np.float64))
 			else:
-				M = sp.diags(self.mesh.M,0)
-				M = M.tocsc()
-				self.M_11 = M[self.index11[:(self.mesh.nDOFs-len(self.fixedDOFs))],:][:,self.index11[:(self.mesh.nDOFs-len(self.fixedDOFs))]]
-				if self.type in ['Eigenmodes', 'ModalDynamic']:
-					if len(self.fixedDOFs) > 0:
-						self.M_12 = M[self.index11,:][:,self.index11][range(0,self.mesh.nDOFs-len(self.fixedDOFs)),:] \
-											[:,range(self.mesh.nDOFs-len(self.fixedDOFs),self.mesh.nDOFs)]
-						self.M_22 = M[self.index11,:][:,self.index11][range(self.mesh.nDOFs-len(self.fixedDOFs),self.mesh.nDOFs),:] \
-											[:,range(self.mesh.nDOFs-len(self.fixedDOFs),self.mesh.nDOFs)]
+				mass_diag = self.mesh.M
+
+		part = partition_constrained_system(
+			K_src, mass_diag, n_dof, self.fixedDOFs, need_blocks)
+
+		self.index11 = part.index11
+		self.free_dofs = part.free_dofs
+		self.fixed_dof_indices = part.fixed_dofs
+		self.K_11 = part.K_11
+		self.K_12 = part.K_12
+		self.K_22 = part.K_22
+		if part.M_11 is not None:
+			self.M_11 = part.M_11
+			self.M_12 = part.M_12
+			self.M_22 = part.M_22
 
 
 	def applyConstraints(self):
@@ -226,32 +202,8 @@ and generates results as requested.
 				MPC_count += 1
 
 		if len(self.MPCs) != 0:
-			row = []
-			col = []
-			data = []
-			for elm in self.mesh.elements:
-				elmDOFs = len(self.mesh.elements[elm].K)
-				for j in range(elmDOFs):
-					for k in range(elmDOFs):
-						row.append(self.mesh.elements[elm].EFT[k])
-						col.append(self.mesh.elements[elm].EFT[j])
-						data.append(self.mesh.elements[elm].K[j][k])
-			for MPC in range(len(self.MPCs)):
-				row.append(self.mesh.nDOFs+MPC)
-				col.append(self.MPCs[MPC][0])
-				data.append(1.)
-				row.append(self.mesh.nDOFs+MPC)
-				col.append(self.MPCs[MPC][1])
-				data.append(-1.)
-				row.append(self.MPCs[MPC][0])
-				col.append(self.mesh.nDOFs+MPC)
-				data.append(1.)
-				row.append(self.MPCs[MPC][1])
-				col.append(self.mesh.nDOFs+MPC)
-				data.append(-1.)
-			self.K_mpc = sp.coo_matrix((np.array(data),(np.array(row),np.array(col))), \
-										shape=(self.mesh.nDOFs+len(self.MPCs),self.mesh.nDOFs+len(self.MPCs)))
-			self.K_mpc = self.K_mpc.tocsc()
+			from parallel_assembly import build_k_mpc_matrix
+			self.K_mpc = build_k_mpc_matrix(self.mesh, self.MPCs)
 
 
 
@@ -333,13 +285,16 @@ the force vector F.
 				F_1.append(float(self.F[DOF]))
 		F_1 = np.array(F_1)
 
-		rhs = F_1 - self.K_12.dot(u_2)
-		if hasattr(self, 'K_mpc'):
-#			u_1 = mkl.sparse_qr_solve_mkl(self.K_11,F_1-mkl.dot_product_mkl(self.K_12,u_2))
-			u_1 = sp.linalg.spsolve(self.K_11, rhs)
+		if self.K_12 is not None and len(u_2) > 0:
+			rhs = F_1 - self.K_12.dot(u_2)
 		else:
-#			u_1 = mkl.sparse_qr_solve_mkl(self.K_11,F_1-mkl.dot_product_mkl(self.K_12,u_2))
-			u_1 = sp.linalg.spsolve(self.K_11, rhs)
+			rhs = F_1
+		from linear_solve import sparse_direct_solve
+		u_1, backend = sparse_direct_solve(self.K_11, rhs)
+		if backend == 'pypardiso':
+			print('\tLinear solve: Intel MKL PARDISO (pypardiso)')
+		else:
+			print('\tLinear solve: SciPy SuperLU (fallback)')
 
 		self.u = []
 		count_1 = 0
@@ -453,98 +408,8 @@ the force vector F.
 			stress = True
 		if stress or strain:
 			print('\tCalculating element stresses/strains...')
-
-		if strain:
-			for element in self._elements_for_result('strain'):
-				if self.name not in self.mesh.elements[element].solutions:
-					self.mesh.elements[element].solutions[self.name] = {}
-				u = []
-				for node in range(len(self.mesh.elements[element].nodes)):
-					dof = 0
-					for nfs in self.mesh.elements[element].nodes[node].NFS:
-						if nfs == 1:
-							u.append(self.u[self.mesh.NFMT[self.mesh.elements[element].nodes[node].number]+dof])
-							dof += 1
-				self.mesh.elements[element].calcStrain(u, strain, stress, self.name)
-		if stress:
-			for element in self._elements_for_result('stress'):
-				if self.name not in self.mesh.elements[element].solutions:
-					self.mesh.elements[element].solutions[self.name] = {}
-				if 'stress' in self.mesh.elements[element].solutions[self.name]:
-					pass
-				else:
-					u = []
-					for node in range(len(self.mesh.elements[element].nodes)):
-						dof = 0
-						for nfs in self.mesh.elements[element].nodes[node].NFS:
-							if nfs == 1:
-								u.append(self.u[self.mesh.NFMT[self.mesh.elements[element].nodes[node].number]+dof])
-								dof += 1
-					self.mesh.elements[element].calcStrain(u, strain, stress, self.name)
-
-		if strain:
-			print('\t...average element strains...')
-			for element in self.mesh.elements:
-				if self.name in self.mesh.elements[element].solutions:
-					if ('strain' in self.mesh.elements[element].solutions[self.name]):
-						for elm_node in range(len(self.mesh.elements[element].nodes)):
-							node_number = self.mesh.elements[element].nodes[elm_node].number
-							if 'avg_strain' not in self.mesh.nodes[node_number].solutions[self.name]:
-								self.mesh.nodes[node_number].solutions[self.name]['avg_strain'] = {'VonMises': 0.,
-																								   'MaxPrinc': 0.,
-																								   'MinPrinc': 0.,
-																								   'MaxShear': 0.,
-																								   'elm_count': 0}
-							self.mesh.nodes[node_number].solutions[self.name]['avg_strain']['VonMises'] += \
-									self.mesh.elements[element].solutions[self.name]['strain']['nodal'][elm_node+1]['VonMises']
-							self.mesh.nodes[node_number].solutions[self.name]['avg_strain']['MaxPrinc'] += \
-									self.mesh.elements[element].solutions[self.name]['strain']['nodal'][elm_node+1]['MaxPrinc']
-							self.mesh.nodes[node_number].solutions[self.name]['avg_strain']['MinPrinc'] += \
-									self.mesh.elements[element].solutions[self.name]['strain']['nodal'][elm_node+1]['MinPrinc']
-							self.mesh.nodes[node_number].solutions[self.name]['avg_strain']['MaxShear'] += \
-									self.mesh.elements[element].solutions[self.name]['strain']['nodal'][elm_node+1]['MaxShear']
-							self.mesh.nodes[node_number].solutions[self.name]['avg_strain']['elm_count'] += 1
-			for node in self.mesh.nodes:
-				if 'avg_strain' in self.mesh.nodes[node].solutions[self.name]:
-					if self.mesh.nodes[node].solutions[self.name]['avg_strain']['elm_count'] != 1:
-						count = self.mesh.nodes[node].solutions[self.name]['avg_strain']['elm_count']
-						self.mesh.nodes[node].solutions[self.name]['avg_strain']['VonMises'] /= count
-						self.mesh.nodes[node].solutions[self.name]['avg_strain']['MaxPrinc'] /= count
-						self.mesh.nodes[node].solutions[self.name]['avg_strain']['MinPrinc'] /= count
-						self.mesh.nodes[node].solutions[self.name]['avg_strain']['MaxShear'] /= count
-					del self.mesh.nodes[node].solutions[self.name]['avg_strain']['elm_count']
-
-		if stress:
-			print('\t...average element stresses...')
-			for element in self.mesh.elements:
-				if self.name in self.mesh.elements[element].solutions:
-					if ('stress' in self.mesh.elements[element].solutions[self.name]):
-						for elm_node in range(len(self.mesh.elements[element].nodes)):
-							node_number = self.mesh.elements[element].nodes[elm_node].number
-							if 'avg_stress' not in self.mesh.nodes[node_number].solutions[self.name]:
-								self.mesh.nodes[node_number].solutions[self.name]['avg_stress'] = {'VonMises': 0.,
-																								   'MaxPrinc': 0.,
-																								   'MinPrinc': 0.,
-																								   'MaxShear': 0.,
-																								   'elm_count': 0}
-							self.mesh.nodes[node_number].solutions[self.name]['avg_stress']['VonMises'] += \
-									self.mesh.elements[element].solutions[self.name]['stress']['nodal'][elm_node+1]['VonMises']
-							self.mesh.nodes[node_number].solutions[self.name]['avg_stress']['MaxPrinc'] += \
-									self.mesh.elements[element].solutions[self.name]['stress']['nodal'][elm_node+1]['MaxPrinc']
-							self.mesh.nodes[node_number].solutions[self.name]['avg_stress']['MinPrinc'] += \
-									self.mesh.elements[element].solutions[self.name]['stress']['nodal'][elm_node+1]['MinPrinc']
-							self.mesh.nodes[node_number].solutions[self.name]['avg_stress']['MaxShear'] += \
-									self.mesh.elements[element].solutions[self.name]['stress']['nodal'][elm_node+1]['MaxShear']
-							self.mesh.nodes[node_number].solutions[self.name]['avg_stress']['elm_count'] += 1
-			for node in self.mesh.nodes:
-				if 'avg_stress' in self.mesh.nodes[node].solutions[self.name]:
-					if self.mesh.nodes[node].solutions[self.name]['avg_stress']['elm_count'] != 1:
-						count = self.mesh.nodes[node].solutions[self.name]['avg_stress']['elm_count']
-						self.mesh.nodes[node].solutions[self.name]['avg_stress']['VonMises'] /= count
-						self.mesh.nodes[node].solutions[self.name]['avg_stress']['MaxPrinc'] /= count
-						self.mesh.nodes[node].solutions[self.name]['avg_stress']['MinPrinc'] /= count
-						self.mesh.nodes[node].solutions[self.name]['avg_stress']['MaxShear'] /= count
-					del self.mesh.nodes[node].solutions[self.name]['avg_stress']['elm_count']
+			from parallel_assembly import parallel_element_stress_strain
+			parallel_element_stress_strain(self)
 
 
 	def writeResults(self,filename):
@@ -906,9 +771,12 @@ modified mass matrix, M_11.
 							  eigenfrequencies.
 	'''
 		try:
-			self.eigenvalues, self.eigenvectors = sp.linalg.eigsh(self.K_11,self.results['modeshapes'],self.M_11,
-								sigma=0,which='LM',tol=1.0e-5,maxiter=10000)
-		except sp.linalg.ArpackNoConvergence as ee:
+			from eigen_solve import solve_generalized_eigenpairs
+			self.eigenvalues, self.eigenvectors, _eigen_backend = (
+				solve_generalized_eigenpairs(
+					self.K_11, self.M_11, self.results['modeshapes'],
+					sigma=0, which='LM', tol=1.0e-5, maxiter=10000))
+		except ArpackNoConvergence as ee:
 			eigs = ee.eigenvalues
 			svecs = ee.eigenvectors
 			output('only %d eigenvalues converged!' % len(eigs))
@@ -917,9 +785,11 @@ modified mass matrix, M_11.
 		for i in range(len(self.eigenvalues)):
 			if self.eigenvalues[i] <= 0.:
 				print('\tfound negative eigenvalues!!!')
-				self.eigenfrequencies.append(sqrt(abs(self.eigenvalues[i])/(2.0*3.14159)))
+				self.eigenfrequencies.append(
+					sqrt(abs(self.eigenvalues[i])) / (2.0 * 3.14159))
 			else:
-				self.eigenfrequencies.append(sqrt(self.eigenvalues[i])/(2.0*3.14159))
+				self.eigenfrequencies.append(
+					sqrt(self.eigenvalues[i]) / (2.0 * 3.14159))
 
 		self.X = self.eigenvectors.copy()
 		for DOF in range(self.mesh.nDOFs):
@@ -1098,7 +968,7 @@ modified mass matrix, M_11.
 																				  self.mesh.centerOfMass[1][0], \
 																				  self.mesh.centerOfMass[2][0]))
 			self.calcInertiaTensor()
-			fobj.write('\n\t\t   INERTIA TENSOR (ABOUT ORIGIN):' % (self.mesh.totalMass[0]))
+			fobj.write('\n\t\t   INERTIA TENSOR (ABOUT ORIGIN):')
 			fobj.write('\n\t\t [ %.4E, %.4E, %.4E ]' % (self.mesh.inertiaOrigin[0][0], \
 														  self.mesh.inertiaOrigin[0][1], \
 														  self.mesh.inertiaOrigin[0][2]))
@@ -1108,7 +978,7 @@ modified mass matrix, M_11.
 			fobj.write('\n\t\t [ %.4E, %.4E, %.4E ]' % (self.mesh.inertiaOrigin[2][0], \
 														  self.mesh.inertiaOrigin[2][1], \
 														  self.mesh.inertiaOrigin[2][2]))
-			fobj.write('\n\n\t\t   INERTIA TENSOR (ABOUT CENTER OF MASS):' % (self.mesh.totalMass[0]))
+			fobj.write('\n\n\t\t   INERTIA TENSOR (ABOUT CENTER OF MASS):')
 			fobj.write('\n\t\t [ %.4E, %.4E, %.4E ]' % (self.mesh.inertiaCenterOfMass[0][0], \
 														  self.mesh.inertiaCenterOfMass[0][1], \
 														  self.mesh.inertiaCenterOfMass[0][2]))
@@ -1275,108 +1145,11 @@ of the acceleration.
 		self.hasBaseMotion = False
 
 
-	def calcEigenvalues(self):
-		'''
-	Calculate selected number of eigenvalues
-	using the scipy sparsity matrix solver.
-	
-		([K] - w2[M])[D] = [0]
-
-	self.K_11				- Stiffness matrix of model
-							  modified to exclude DOFs
-							  listed in self.fixedDOFs.
-	self.M_11				- Mass matrix of model
-							  modified to exclude DOFs
-							  listed in self.fixedDOFs.
-	self.X					- Mass normalized eigenvectors
-							  modified to exclude DOFs
-							  listed in self.fixedDOFs.
-	self.fixedDOFs			- List of fixed DOFs.
-	self.mesh.nDOFs			- Total number of DOFs.
-	self.eigenvalues		- List of caluclated
-							  eigenvalues.
-	self.eigenfrequencies	- self.eigenvalues converted
-							  to frequencies.
-								eigf = sqrt(eigv)/2pi
-	self.eigenvectors		- Eigenvectors used to
-							  build displaylists in
-							  viewer showing the
-							  eigenmodes in the model
-							  corresponding to their
-							  eigenfrequencies.
-  '''
-		if self.hasBaseMotion:
-			# rearrange the stiffness and mass matrices
-			# with regards to the accelerated boundary DOFs
-			L = self.mesh.nDOFs+len(self.MPCs)						# total number of DOFs
-			M = self.mesh.nDOFs+len(self.MPCs)-len(self.fixedDOFs)	# number of internal DOFs
-			N = len(self.fixedDOFs)									# number of fixed DOFs
-
-			self.T1 = -sp.linalg.inv(self.K_11).dot(self.K_12)
-			T2 = np.ones(M)
-			T2 = sp.diags(T2,0)
-			self.T2 = T2.tocsc()
-			TT_1 = 0
-			if N > 1:
-				TT_1 = np.ones(N)
-			else:
-				TT_1 = np.array([[1.]])
-			TT_1 = sp.diags(TT_1,0)
-			TT_1 = TT_1.tocsc()
-			TT_0 = sp.csc_matrix((N,M))
-			TT = sp.vstack([sp.hstack([TT_1,TT_0]),sp.hstack([self.T1,self.T2])])
-
-			M_q = sp.vstack([sp.hstack([self.M_22,self.M_12.T]),sp.hstack([self.M_12,self.M_11])])
-			m_q = TT.T.dot(M_q.dot(TT))
-			m_w2 = m_q[range(N)][:,range(N,m_q.shape[0])]
-			self.m_w2 = m_w2.T
-			self.m_ww = m_q[range(N,m_q.shape[0])][:,range(N,m_q.shape[0])]
-
-			K_q = sp.vstack([sp.hstack([self.K_22,self.K_12.T]),sp.hstack([self.K_12,self.K_11])])
-			k_q = TT.T.dot(K_q.dot(TT))
-			self.k_ww = k_q[range(N,m_q.shape[0])][:,range(N,m_q.shape[0])]
-			
-			try:
-				self.eigenvalues, self.eigenvectors = sp.linalg.eigsh(k_q[range(N,L)][:,range(N,L)],self.results['modeshapes'],m_q[range(N,L)][:,range(N,L)],
-										sigma=0,which='LM',tol=1.0e-5,maxiter=10000)
-			except sp.linalg.ArpackNoConvergence as ee:
-				eigs = ee.eigenvalues
-				svecs = ee.eigenvectors
-				output('only %d eigenvalues converged!' % len(eigs))
-
-		else:
-			# use the same constrained stiffness and 
-			# mass matrices that are used in a static solution
-			try:
-				self.eigenvalues, self.eigenvectors = sp.linalg.eigsh(self.K_11,self.results['modeshapes'],self.M_11,
-									sigma=0,which='LM',tol=1.0e-5,maxiter=10000)
-			except sp.linalg.ArpackNoConvergence as ee:
-				eigs = ee.eigenvalues
-				svecs = ee.eigenvectors
-				output('only %d eigenvalues converged!' % len(eigs))
-
-		self.eigenfrequencies = []
-		for i in range(len(self.eigenvalues)):
-			if self.eigenvalues[i] <= 0.:
-				print('\tfound negative eigenvalues!!!')
-				self.eigenfrequencies.append(sqrt(abs(self.eigenvalues[i])/(2.0*3.14159)))
-			else:
-				self.eigenfrequencies.append(sqrt(self.eigenvalues[i])/(2.0*3.14159))
-
-		self.modesRemoved = 0
-		self.X = self.eigenvectors[:,self.modesRemoved:].copy()
-		for DOF in range(self.mesh.nDOFs):
-			if DOF not in self.fixedDOFs:
-				pass
-			else:
-				self.eigenvectors = np.insert(self.eigenvectors,DOF,0.,axis=0)
-
-
 	def assembleLoadVector(self):
 		'''
 	Assemble the load vector from loads defined in
 	the input file.
-	
+
 	self.F		- Load vector assembled from input
 				  directly from *.sol-file.
 	self.t		- The time steps for the load as
@@ -1388,12 +1161,11 @@ of the acceleration.
 	self.accel  - Base acceleration as a function
 				  of time (self.t).
 	'''
-		start_time = time.time()
-		print('assembling load vector...')
-		self.F = np.zeros((self.mesh.nDOFs+len(self.MPCs),1))
+		self.F = np.zeros((self.mesh.nDOFs+len(self.MPCs), 1))
 		for j in self.loads:
 			if self.loads[j].type in ['Acceleration', 'ForceDynamic']:
-				self.loads[j].calcDegreeOfFreedomForces(self.mesh.nDOFs,self.mesh.NFMT)
+				self.loads[j].calcDegreeOfFreedomForces(
+					self.mesh.nDOFs, self.mesh.NFMT)
 			else:
 				print('\n\tUNKNOWN LOAD TYPE FOR MODAL DYNAMICS:', self.loads[j].type)
 			for k in range(self.mesh.nDOFs):
@@ -1407,7 +1179,7 @@ of the acceleration.
 					self.accel = self.loads[j].table.accel
 				else:
 					self.force = self.loads[j].table.force
-				if hasattr(self,'time'):
+				if hasattr(self, 'time'):
 					print('\n\tERROR!!!')
 					print('\tCan only use one force/acceleration table in one analysis.')
 					self.loadError = True
@@ -1419,621 +1191,22 @@ of the acceleration.
 			else:
 				print('\n\tERROR!!!')
 				print('\n\tAcceleration/Force input table must start at time t = 0.')
-		end_time = time.time()
-		print('finished: ', end_time-start_time)
 
 
-	def newmarkCoefficients(self,dt):
-		'''
-	Calculates the Newmark coefficients used
-	for iteration when calculating the displacements.
-	'''
-		alpha=0.25
-		beta=0.5
+	def ensure_modal_basis(self, deck_name, modes_cache, modes_source=None, save_path=None):
+		from modal_basis import ensure_modal_basis
+		return ensure_modal_basis(
+			self, deck_name, modes_cache, modes_source=modes_source,
+			save_path=save_path)
 
-		a0=1/(alpha*(dt**2))
-		a1=beta/(alpha*dt)
-		a2=1/(alpha*dt)
-		a3=(1/(2*alpha))-1
-		a4=(beta/alpha)-1
-		a5=(dt/2)*((beta/alpha)-2)
-		a6=dt*(1-beta)
-		a7=beta*dt
-
-		return [a0,a1,a2,a3,a4,a5,a6,a7]
-
+	def calcEigenvalues(self):
+		from modal_basis import build_modal_basis_from_solution
+		basis = build_modal_basis_from_solution(self, self.name)
+		basis.apply_to_solution(self)
 
 	def calcDisplacements(self):
-		'''
-	Calculates displacements of only selected
-	nodes specified in *.sol-file, using modal
-	dynamics.
-
-	self.K_11		- Stiffness matrix of model
-					  modified to exclude DOFs
-					  listed in self.fixedDOFs.
-	self.M_11		- Mass matrix of model
-					  modified to exclude DOFs
-					  listed in self.fixedDOFs.
-	self.fixedDOFs	- List of fixed DOFs.
-	self.mesh.nDOFs	- Total number of DOFs.
-	self.F			- Load vector
-	F_1				- Load vector of known external
-					  forces applied.
-	self.nModes 	- Number of eigenmodes
-	self.X		 	- Eigenvectors excluding DOFs
-					  listed in self.fixedDOFs.
-
-	init_disp		- Initial displacements (set to zero)
-	init_velc		- Initial velocities (also set to zero)
-	q0				- Initial displacements in modal coordinates
-	dq_dt0			- Initial velocities in modal coordinates
-	Q				- Load vector in modal coordinates
-
-	'''
-		L = self.mesh.nDOFs+len(self.MPCs)
-		M = self.mesh.nDOFs+len(self.MPCs)-len(self.fixedDOFs)
-		N = len(self.fixedDOFs)
-		self.nModes = len(self.X[0])
-		evecs_s = sp.csc_matrix(self.X)
-		self.omega = np.sqrt(abs(self.eigenvalues[self.modesRemoved:]))
-
-		# declare variables
-		F_1 = 0
-		q0 = 0
-		dq_dt0 = 0
-		Q = 0
-
-		# set Newmark coefficients
-		[a0,a1,a2,a3,a4,a5,a6,a7] = self.newmarkCoefficients(self.dt)
-
-		start_time = time.time()
-		print('setting damping ratio...')
-		# set damping ratio
-		for damp in self.dampings:
-			if len(self.dampings) > 1:
-				print('\n\tWARNING!!!\n\tMore than one damping specified for solution.')
-				print('\tWill use damping:', self.dampings[damp].name)
-			self.dampRatio = []
-			if self.dampings[damp].type == 'Viscous':
-				self.dampRatio = [self.dampings[damp].dampRatio for i in range(self.nModes)]
-			else:
-				for mode in range(self.nModes):
-					for freq in range(len(self.dampings[damp].table.frequency)):
-						if self.eigenfrequencies[mode] < self.dampings[damp].table.frequency[freq]:
-							self.dampRatio.append(self.dampings[damp].table.dampRatio[freq-1])
-							break
-						if freq == len(self.dampings[damp].table.frequency)-1:
-							self.dampRatio.append(self.dampings[damp].table.dampRatio[freq])
-			break
-		end_time = time.time()
-		print('finished: ', end_time-start_time)
-
-
-		if self.hasBaseMotion:
-			# modal dynamics with base acceleration
-			A_2 = self.F[self.index11]
-			enf_dofs = self.index11[M:]
-			free_dofs = self.index11[:M]
-
-			start_time = time.time()
-			print('find velocity and displacement at base...')
-
-			# given base acceleration, use integration
-			# to find velocity and displacement at base
-			enf_accl = {}
-			enf_velc = {}
-			enf_disp = {}
-			for r in range(L):
-				if A_2[r][0] != 0.:
-					enf_accl[r] = A_2[r]*self.accel
-					enf_dv = cumtrapz(enf_accl[r])
-					enf_velc[r] = np.zeros(self.n)
-					enf_velc[r][1:self.n] = enf_dv*self.dt
-					enf_du = cumtrapz(enf_velc[r])
-					enf_disp[r] = np.zeros(self.n)
-					enf_disp[r][1:self.n] = enf_du*self.dt
-
-			end_time = time.time()
-			print('finished: ', end_time-start_time)
-					
-			start_time = time.time()
-			print('set up base acceleration, velocity and displacement vectors as sparse matrices...')
-			# set up base acceleration, velocity and
-			# displacement vectors as sparse matrices
-			# because of all the zeros
-			a_row = []
-			a_col = []
-			a_data = []
-			v_row = []
-			v_col = []
-			v_data = []
-			d_row = []
-			d_col = []
-			d_data = []
-			for r in range(L):
-				if A_2[r][0] != 0.:
-					for c in range(self.n):
-						a_row.append(enf_dofs.index(self.index11[r]))
-						a_col.append(c)
-						a_data.append(enf_accl[r][c])
-						v_row.append(enf_dofs.index(self.index11[r]))
-						v_col.append(c)
-						v_data.append(enf_velc[r][c])
-						d_row.append(enf_dofs.index(self.index11[r]))
-						d_col.append(c)
-						d_data.append(enf_disp[r][c])
-			enf_accl = sp.coo_matrix((np.array(a_data),(np.array(a_col),np.array(a_row))),shape=(self.n,N))
-			enf_accl = enf_accl.tocsc()
-			enf_velc = sp.coo_matrix((np.array(v_data),(np.array(v_col),np.array(v_row))),shape=(self.n,N))
-			enf_velc = enf_velc.tocsc()
-			enf_disp = sp.coo_matrix((np.array(d_data),(np.array(d_col),np.array(d_row))),shape=(self.n,N))
-			enf_disp = enf_disp.tocsc()
-	
-			K_Q = evecs_s.T.dot(self.k_ww.dot(evecs_s))
-			K_Q = K_Q.tocsc()
-			M_Q = evecs_s.T.dot(self.m_ww.dot(evecs_s))
-			M_Q = M_Q.tocsc()
-			C_Q = np.zeros(self.nModes)
-			for i in range(self.nModes):
-				C_Q[i] = 2*self.dampRatio[i]*self.omega[i]
-			C_Q = sp.diags(C_Q,0)
-			C_Q = C_Q.tocsc()
-
-			end_time = time.time()
-			print('finished: ', end_time-start_time)
-					
-
-			# variables in which to save
-			# the requested results
-			self.displacement = {}
-			self.velocity = {}
-			self.acceleration = {}
-			self.frf_accel = {}
-
-			start_time = time.time()
-			print('specify res_dofs...')
-			# specify res_dofs
-			res_dofs = {'displacement': [], 'velocity': [], 'acceleration': []}
-			for result in self.results:
-				if result in ['displacement', 'velocity', 'acceleration', 'frf_accel']:
-					node_DOFs = ['X', 'Y', 'Z', 'RX', 'RY', 'RZ']
-					if 'plot' in self.results[result]:
-						for node in self._nodes_for_result_key(result, 'plot'):
-							if result == 'displacement':
-								self.displacement[node] = {}
-							if result == 'velocity':
-								self.velocity[node] = {}
-							if result == 'acceleration':
-								self.acceleration[node] = {}
-							if result == 'frf_accel':
-								self.frf_accel[node] = {}
-							only_one_dof = False
-							res_dof = self._result_component(result)
-							if res_dof is not None:
-								if self.mesh.NFAT[node][res_dof-1] == 1:
-									only_one_dof = True
-								else:
-									print('\n\tWARNING:\n\tSelected DOF for results at node', node, 'is not available')
-									print('\tfor this type of element. Calculating results for all DOFs in node.')
-							m = 0
-							for nfs in range(6):
-								if self.mesh.nodes[node].NFS[nfs] == 1:
-									if only_one_dof:
-										if res_dof-1 == nfs:
-											res = result
-											if result == 'displacement':
-												self.displacement[node][node_DOFs[nfs]] = self.mesh.NFMT[node]+m
-											elif result == 'velocity':
-												self.velocity[node][node_DOFs[nfs]] = self.mesh.NFMT[node]+m
-											elif result == 'acceleration':
-												self.acceleration[node][node_DOFs[nfs]] = self.mesh.NFMT[node]+m
-											elif result == 'frf_accel':
-												self.frf_accel[node][node_DOFs[nfs]] = self.mesh.NFMT[node]+m
-												res = 'acceleration'
-											else:
-												pass
-											if self.mesh.NFMT[node]+m not in res_dofs[res]:
-												res_dofs[res].append(self.mesh.NFMT[node]+m)
-											break
-									else:
-										res = result
-										if result == 'displacement':
-											self.displacement[node][node_DOFs[nfs]] = self.mesh.NFMT[node]+m
-										elif result == 'velocity':
-											self.velocity[node][node_DOFs[nfs]] = self.mesh.NFMT[node]+m
-										elif result == 'acceleration':
-											self.acceleration[node][node_DOFs[nfs]] = self.mesh.NFMT[node]+m
-										elif result == 'frf_accel':
-											self.frf_accel[node][node_DOFs[nfs]] = self.mesh.NFMT[node]+m
-											res = 'acceleration'
-										else:
-											pass
-										if self.mesh.NFMT[node]+m not in res_dofs[res]:
-											res_dofs[res].append(self.mesh.NFMT[node]+m)
-									m += 1
-					if 'text' in self.results[result]:
-						for node in self._nodes_for_result_key(result, 'text'):
-							if result == 'displacement':
-								self.displacement[node] = {}
-							if result == 'velocity':
-								self.velocity[node] = {}
-							if result == 'acceleration':
-								self.acceleration[node] = {}
-							if result == 'frf_accel':
-								self.frf_accel[node] = {}
-							only_one_dof = False
-							res_dof = self._result_component(result)
-							if res_dof is not None:
-								if self.mesh.NFAT[node][res_dof-1] == 1:
-									only_one_dof = True
-								else:
-									print('\n\tWARNING:\n\tSelected DOF for results at node', node, 'is not available')
-									print('\tfor this type of element. Calculating results for all DOFs in node.')
-							m = 0
-							for nfs in range(6):
-								if self.mesh.nodes[node].NFS[nfs] == 1:
-									if only_one_dof:
-										if res_dof-1 == nfs:
-											res = result
-											if result == 'displacement':
-												self.displacement[node][node_DOFs[nfs]] = self.mesh.NFMT[node]+m
-											elif result == 'velocity':
-												self.velocity[node][node_DOFs[nfs]] = self.mesh.NFMT[node]+m
-											elif result == 'acceleration':
-												self.acceleration[node][node_DOFs[nfs]] = self.mesh.NFMT[node]+m
-											elif result == 'frf_accel':
-												self.frf_accel[node][node_DOFs[nfs]] = self.mesh.NFMT[node]+m
-												res = 'acceleration'
-											else:
-												pass
-											if self.mesh.NFMT[node]+m not in res_dofs[res]:
-												res_dofs[res].append(self.mesh.NFMT[node]+m)
-											break
-									else:
-										res = result
-										if result == 'displacement':
-											self.displacement[node][node_DOFs[nfs]] = self.mesh.NFMT[node]+m
-										elif result == 'velocity':
-											self.velocity[node][node_DOFs[nfs]] = self.mesh.NFMT[node]+m
-										elif result == 'acceleration':
-											self.acceleration[node][node_DOFs[nfs]] = self.mesh.NFMT[node]+m
-										elif result == 'frf_accel':
-											self.frf_accel[node][node_DOFs[nfs]] = self.mesh.NFMT[node]+m
-											res = 'acceleration'
-										else:
-											pass
-										if self.mesh.NFMT[node]+m not in res_dofs[res]:
-											res_dofs[res].append(self.mesh.NFMT[node]+m)
-									m += 1
-			end_time = time.time()
-			print('finished: ', end_time-start_time)
-			
-			disp = {}
-			for dof in res_dofs['displacement']:
-				disp[dof] = np.zeros((self.n,1))
-			velc = {}
-			for dof in res_dofs['velocity']:
-				velc[dof] = np.zeros((self.n,1))
-			accl = {}
-			for dof in res_dofs['acceleration']:
-				accl[dof] = np.zeros((self.n,1))
-
-			q   = np.zeros((self.nModes,1))
-			qd  = np.zeros((self.nModes,1))
-			qdd = np.zeros((self.nModes,1))
-			qn  = np.zeros((self.nModes,1))
-
-			KH = K_Q+a0*M_Q+a1*C_Q
-
-			start_time = time.time()
-			print('invert KH...')			
-			
-			inv_KH = sp.linalg.inv(KH)
-			inv_KH_diag = np.zeros(self.nModes)
-			for i in range(self.nModes):
-				inv_KH_diag[i]=inv_KH[i,i]
-
-			end_time = time.time()
-			print('finished: ', end_time-start_time)
-
-			start_time = time.time()
-			print('calculate response in modal coordinates...')			
-
-			disp_indices = {dof: free_dofs.index(dof) for dof in res_dofs['displacement']}
-			velc_indices = {dof: free_dofs.index(dof) for dof in res_dofs['velocity']}
-			accl_indices = {dof: free_dofs.index(dof) for dof in res_dofs['acceleration']}
-
-			n_min1 = self.n-1
-			for i in range(n_min1):
-
-				FP = -evecs_s.T.dot(self.m_w2.dot(enf_accl[i,:].T))
-				FH = M_Q.dot(a0*q+a2*qd+a3*qdd)+C_Q.dot(a1*q+a4*qd+a5*qdd)
-				for dof in range(self.nModes):
-					FH[dof] += FP[dof]
-
-				for dof in range(self.nModes):
-					qn[dof] = inv_KH_diag[dof]*FH[dof]
-
-				qddn = a0*(qn-q)-a2*qd-a3*qdd
-				qdn = qd+a6*qdd+a7*qddn
-
-				for dof in range(self.nModes):
-					q[dof]   = qn[dof]
-					qd[dof]  = qdn[dof]
-					qdd[dof] = qddn[dof]
-
-				for dof in res_dofs['displacement']:
-					disp[dof][i+1] = evecs_s[disp_indices[dof]].dot(q)
-				for dof in res_dofs['velocity']:
-					velc[dof][i+1] = evecs_s[velc_indices[dof]].dot(qd)
-				for dof in res_dofs['acceleration']:
-					accl[dof][i+1] = evecs_s[accl_indices[dof]].dot(qdd)
-
-#				for dof in res_dofs['displacement']:
-#					disp[dof][i+1] = evecs_s[free_dofs.index(dof)].dot(q)
-#				for dof in res_dofs['velocity']:
-#					velc[dof][i+1] = evecs_s[free_dofs.index(dof)].dot(qd)
-#				for dof in res_dofs['acceleration']:
-#					accl[dof][i+1] = evecs_s[free_dofs.index(dof)].dot(qdd)
-
-			end_time = time.time()
-			print('finished: ', end_time-start_time)
-			
-			start_time = time.time()
-			print('transform response from modal to real coordinates...')			
-			# set up acceleration, velocity and
-			# displacement vectors for all dofs as
-			# sparse matrices because of all the zeros
-			# needed to transform back using self.TT
-			# here in the form of self.T1 and self.T2
-			a_row = []
-			a_col = []
-			a_data = []
-			v_row = []
-			v_col = []
-			v_data = []
-			d_row = []
-			d_col = []
-			d_data = []
-			for r in range(M):
-				if free_dofs[r] in disp:
-					for c in range(self.n):
-						d_row.append(r)
-						d_col.append(c)
-						d_data.append(disp[free_dofs[r]][c][0])
-				if free_dofs[r] in velc:
-					for c in range(self.n):
-						v_row.append(r)
-						v_col.append(c)
-						v_data.append(velc[free_dofs[r]][c][0])
-				if free_dofs[r] in accl:
-					for c in range(self.n):
-						a_row.append(r)
-						a_col.append(c)
-						a_data.append(accl[free_dofs[r]][c][0])
-			disp = sp.coo_matrix((np.array(d_data),(np.array(d_col),np.array(d_row))),shape=(self.n,M))
-			disp = disp.tocsc()
-			velc = sp.coo_matrix((np.array(v_data),(np.array(v_col),np.array(v_row))),shape=(self.n,M))
-			velc = velc.tocsc()
-			accl = sp.coo_matrix((np.array(a_data),(np.array(a_col),np.array(a_row))),shape=(self.n,M))
-			accl = accl.tocsc()
-
-			dT = self.T1.dot(enf_disp.T) + self.T2.dot(disp.T)
-			vT = self.T1.dot(enf_velc.T) + self.T2.dot(velc.T)
-			aT = self.T1.dot(enf_accl.T) + self.T2.dot(accl.T)
-
-			ZdT = sp.hstack([dT.T,enf_disp])
-			ZdT = ZdT.tocsc()
-			ZvT = sp.hstack([vT.T,enf_velc])
-			ZvT = ZvT.tocsc()
-			ZaT = sp.hstack([aT.T,enf_accl])
-			ZaT = ZaT.tocsc()
-
-			end_time = time.time()
-			print('finished: ', end_time-start_time)
-			
-			start_time = time.time()
-			print('save results to file...')			
-
-			# save requested results to
-			# solution to be written in
-			# *.out-file
-			self.base_disp = {}
-			self.base_accel = {}
-			node_DOFs = ['X', 'Y', 'Z', 'RX', 'RY', 'RZ']
-			for bound in self.boundaries:
-				for node in self.boundaries[bound].nodeset:
-					m = 0
-					for nfs in range(6):
-						if self.mesh.nodes[node].NFS[nfs] == 1:
-							self.base_disp[node_DOFs[nfs]] = ZdT[:,self.index11[M+m]].toarray()
-							self.base_accel[node_DOFs[nfs]] = ZaT[:,self.index11[M+m]].toarray()
-							m += 1
-					break
-				break
-			for node in self.displacement:
-				for dof in self.displacement[node]:
-					if dof in self.base_disp:
-						self.displacement[node][dof] = ZdT[:,self.index11.index(self.displacement[node][dof])].toarray()-self.base_disp[dof]
-					else:
-						self.displacement[node][dof] = ZdT[:,self.index11.index(self.displacement[node][dof])].toarray()
-			for node in self.velocity:
-				for dof in self.velocity[node]:
-					self.velocity[node][dof] = ZvT[:,self.index11.index(self.velocity[node][dof])].toarray()
-			for node in self.acceleration:
-				for dof in self.acceleration[node]:
-					self.acceleration[node][dof] = ZaT[:,self.index11.index(self.acceleration[node][dof])].toarray()
-			# include base motion acceleration in results
-			self.acceleration[0] = {}
-			for dof in self.base_accel:
-				self.acceleration[0][dof] = self.base_accel[dof]
-			for node in self.frf_accel:
-				for dof in self.frf_accel[node]:
-					self.frf_accel[node][dof] = {'MAGN': fwdFFT(ZaT[:,self.index11.index(self.frf_accel[node][dof])].toarray())[3]}
-					if not hasattr(self,'freq'):
-						self.freq = (1./self.dt)/2.
-						self.df = self.freq/len(self.frf_accel[node][dof]['MAGN'])
-						self.f = np.arange(0., self.freq, self.df)
-			end_time = time.time()
-			print('finished: ', end_time-start_time)
-
-
-		else:
-			# modal dynamics with dynamic load
-			# applied somewhere other than base
-			F_1 = self.F[self.index11[:M]]
-			row = []
-			col = []
-			data = []
-			for r in range(M):
-				if F_1[r][0] != 0.:
-					for c in range(self.n):
-						row.append(r)
-						col.append(c)
-						data.append(F_1[r][0]*self.force[c])
-			F_1 = sp.coo_matrix((np.array(data),(np.array(row),np.array(col))),shape=(M,self.n))
-			F_1 = F_1.tocsc()
-
-			init_disp = np.zeros((self.mesh.nDOFs-len(self.fixedDOFs)+len(self.MPCs),1))
-			init_velc = np.zeros((self.mesh.nDOFs-len(self.fixedDOFs)+len(self.MPCs),1))
-
-			q0 = evecs_s.T.dot(self.M_11).dot(init_disp)
-			dq_dt0 = evecs_s.T.dot(self.M_11).dot(init_velc)
-			Q = evecs_s.T.dot(F_1)
-
-			ksi = []
-			d = []
-			KH = []
-			FH = []
-			for i in range(self.nModes):
-				ksi.append(self.dampRatio[i])
-				d.append(2.*ksi[i]*self.omega[i])
-				KH.append(self.omega[i]**2 + a0 + a1*2.*ksi[i]*self.omega[i])
-				FH.append(0.)
-
-			q = []
-			dq_dt = []
-			d2q_dt2 = []
-			for i in range(self.nModes):
-				q.append([])
-				q[i].append(0.)
-				dq_dt.append([])
-				dq_dt[i].append(0.)
-				d2q_dt2.append([])
-				d2q_dt2[i].append(0.)
-#			for i in range(self.nModes):
-#				q.append([])
-#				q[i].append(q0[i][0])
-#				dq_dt.append([])
-#				dq_dt[i].append(dq_dt0[i][0])
-#				d2q_dt2.append([])
-#				d2q_dt2[i].append(0.)
-
-			for j in range(1,self.n):
-				for i in range(self.nModes):
-					V1 = a1*q[i][j-1] + a4*dq_dt[i][j-1] + a5*d2q_dt2[i][j-1]
-					V2 = a0*q[i][j-1] + a2*dq_dt[i][j-1] + a3*d2q_dt2[i][j-1]
-
-					CV = d[i]*V1
-					FH[i] = Q[i,j] + V2 + CV
-
-					q[i].append(FH[i]/KH[i])
-					d2q_dt2[i].append(a0*(q[i][j]-q[i][j-1])-a2*dq_dt[i][j-1]-a3*d2q_dt2[i][j-1])
-					dq_dt[i].append(dq_dt[i][j-1]+a6*d2q_dt2[i][j-1]+a7*d2q_dt2[i][j])
-
-
-			# save the requested results
-			self.displacement = {}
-			self.velocity = {}
-			self.acceleration = {}
-			self.frf_accel = {}
-			for result in self.results:
-				if result in ['displacement', 'velocity', 'acceleration', 'frf_accel']:
-					node_DOFs = ['X', 'Y', 'Z', 'RX', 'RY', 'RZ']
-					if 'plot' in self.results[result]:
-						for node in self._nodes_for_result_key(result, 'plot'):
-							if result == 'displacement':
-								self.displacement[node] = {}
-							elif result == 'velocity':
-								self.velocity[node] = {}
-							elif result == 'acceleration':
-								self.acceleration[node] = {}
-							elif result == 'frf_accel':
-								self.frf_accel[node] = {}
-							else:
-								print('\n\tERROR:\n\tType of result not supported:', result)
-							only_one_dof = False
-							res_dof = self._result_component(result)
-							if res_dof is not None:
-								if self.mesh.NFAT[node][res_dof-1] == 1:
-									only_one_dof = True
-								else:
-									print('\n\tWARNING:\n\tSelected DOF for results at node', node, 'is not available')
-									print('\tfor this type of element. Calculating results for all DOFs in node.')
-							m = 0
-							for nfs in range(6):
-								if self.mesh.nodes[node].NFS[nfs] == 1:
-									if self.mesh.NFMT[node]+m in self.fixedDOFs:
-										print('\n\tWARNING:\n\tCannot calculate displacements on dof', node_DOFs[m], 'for node', node, 'beacause it')
-										print('\thas been set to a fixed displacement boundary condition.')
-									if only_one_dof:
-										if res_dof-1 == nfs:
-											if result == 'displacement':
-												self.displacement[node][node_DOFs[nfs]] = self.eigenvectors[:,self.modesRemoved:][self.mesh.NFMT[node]+m].dot(q)
-											elif result == 'velocity':
-												self.velocity[node][node_DOFs[nfs]] = self.eigenvectors[:,self.modesRemoved:][self.mesh.NFMT[node]+m].dot(dq_dt)
-											elif result == 'acceleration':
-												self.acceleration[node][node_DOFs[nfs]] = self.eigenvectors[:,self.modesRemoved:][self.mesh.NFMT[node]+m].dot(d2q_dt2)
-											elif result == 'frf_accel':
-												if node_DOFs[nfs] not in self.acceleration[node]:
-													self.acceleration[node][node_DOFs[nfs]] = self.eigenvectors[:,self.modesRemoved:][self.mesh.NFMT[node]+m].dot(d2q_dt2)
-												[X, REAL, IMAG, MAGN, PHASE] = fwdFFT(self.acceleration[node][node_DOFs[nfs]])
-												self.frf_accel[node][node_DOFs[nfs]] = {'MAGN': MAGN}
-												if not hasattr(self,'freq'):
-													self.freq = (1./self.dt)/2.
-													self.df = self.freq/len(self.frf_accel[node][node_DOFs[nfs]]['MAGN'])
-													self.f = np.arange(0., self.freq, self.df)
-											else:
-												print('\n\tERROR:\n\tType of result not supported:', result)
-											break
-									else:
-										if result == 'displacement':
-											self.displacement[node][node_DOFs[nfs]] = self.eigenvectors[:,self.modesRemoved:][self.mesh.NFMT[node]+m].dot(q)
-										elif result == 'velocity':
-											self.velocity[node][node_DOFs[nfs]] = self.eigenvectors[:,self.modesRemoved:][self.mesh.NFMT[node]+m].dot(dq_dt)
-										elif result == 'acceleration':
-											self.acceleration[node][node_DOFs[nfs]] = self.eigenvectors[:,self.modesRemoved:][self.mesh.NFMT[node]+m].dot(d2q_dt2)
-										elif result == 'frf_accel':
-											if node_DOFs[nfs] not in self.acceleration[node]:
-												self.acceleration[node][node_DOFs[nfs]] = self.eigenvectors[:,self.modesRemoved:][self.mesh.NFMT[node]+m].dot(d2q_dt2)
-											[X, REAL, IMAG, MAGN, PHASE] = fwdFFT(self.acceleration[node][node_DOFs[nfs]])
-											self.frf_accel[node][node_DOFs[nfs]] = {'MAGN': MAGN, 'PHASE': PHASE}
-											if not hasattr(self,'freq'):
-												self.freq = (1./self.dt)/2.
-												self.df = self.freq/len(self.frf_accel[node][node_DOFs[nfs]]['MAGN'])
-												self.f = np.arange(0., self.freq, self.df)
-										else:
-											print('\n\tERROR:\n\tType of result not supported:', result)
-									m += 1
-
-					if 'text' in self.results[result]:
-						pass
-				else:
-					pass
-
-		# delete some matrices so the *.out-file
-		# doesn't become unneccesarily big
-		if hasattr(self,'T1'):
-			del self.T1
-		if hasattr(self,'T2'):
-			del self.T2
-		if hasattr(self,'m_ww'):
-			del self.m_ww
-		if hasattr(self,'m_w2'):
-			del self.m_w2
-		if hasattr(self,'k_ww'):
-			del self.k_ww
+		from modal_basis import run_modal_transient
+		run_modal_transient(self)
 
 
 	def exportToCSV(self,filename):
@@ -2138,10 +1311,7 @@ of the acceleration.
 					for node in write_to_csv[res]:
 						for dof in write_to_csv[res][node]:
 							if res in ['displacement', 'velocity', 'acceleration']:
-								if self.hasBaseMotion:
-									fobj.write(','+str(write_to_csv[res][node][dof][n][0]))
-								else:
-									fobj.write(','+str(write_to_csv[res][node][dof][n]))
+								fobj.write(','+str(write_to_csv[res][node][dof][n]))
 							else:
 								if n < n_f:
 									fobj.write(','+str(write_to_csv[res][node][dof]['MAGN'][n]))

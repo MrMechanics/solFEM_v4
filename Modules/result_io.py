@@ -50,26 +50,84 @@ def _node_coord(node):
     return [float(x), float(y), float(z)]
 
 
-def build_out_payload(solver):
+def _serialize_nodes_chunk(node_ids, nodes):
+    out = {}
+    for nid in node_ids:
+        node = nodes[nid]
+        out[str(nid)] = {
+            'coord': _node_coord(node),
+            'NFS': [int(x) for x in node.NFS],
+            'solutions': _to_plain(node.solutions),
+        }
+    return out
+
+
+def _serialize_elements_chunk(element_ids, elements):
+    out = {}
+    for eid in element_ids:
+        el = elements[eid]
+        out[str(eid)] = {
+            'type': el.type,
+            'nodes': [int(n.number) for n in el.nodes],
+            'solutions': _to_plain(getattr(el, 'solutions', {})),
+        }
+    return out
+
+
+def build_out_payload(solver, num_workers=None):
     """Build a msgpack-safe dict from a finished :class:`Solver`."""
+    try:
+        from parallel_assembly import (
+            _assembly_worker_count,
+            _chunk_ids,
+            _MIN_NODES_PARALLEL,
+        )
+    except ImportError:
+        _assembly_worker_count = lambda n=None: 1
+        _chunk_ids = lambda ids, w: [list(ids)]
+        _MIN_NODES_PARALLEL = 10 ** 9
+
+    n_workers = _assembly_worker_count(num_workers)
     meshes = []
     for mid, mesh in solver.meshes.items():
         if mesh == 1:
             continue
-        nodes_out = {}
-        for nid, node in mesh.nodes.items():
-            nodes_out[str(nid)] = {
-                'coord': _node_coord(node),
-                'NFS': [int(x) for x in node.NFS],
-                'solutions': _to_plain(node.solutions),
-            }
-        elements_out = {}
-        for eid, el in mesh.elements.items():
-            elements_out[str(eid)] = {
-                'type': el.type,
-                'nodes': [int(n.number) for n in el.nodes],
-                'solutions': _to_plain(getattr(el, 'solutions', {})),
-            }
+        node_ids = list(mesh.nodes.keys())
+        element_ids = list(mesh.elements.keys())
+        use_parallel = (
+            n_workers > 1
+            and (len(node_ids) >= _MIN_NODES_PARALLEL
+                 or len(element_ids) >= _MIN_NODES_PARALLEL))
+
+        if use_parallel:
+            from concurrent.futures import ThreadPoolExecutor
+            n_chunks = min(n_workers, max(len(node_ids), len(element_ids), 1))
+            node_chunks = _chunk_ids(node_ids, n_chunks) if node_ids else []
+            elem_chunks = _chunk_ids(element_ids, n_chunks) if element_ids else []
+            workers = max(
+                1,
+                min(n_workers, max(len(node_chunks), len(elem_chunks), 1)))
+            nodes_out = {}
+            elements_out = {}
+            with ThreadPoolExecutor(max_workers=workers) as pool:
+                if node_chunks:
+                    for part in pool.map(
+                            lambda c: _serialize_nodes_chunk(c, mesh.nodes),
+                            node_chunks):
+                        nodes_out.update(part)
+                if elem_chunks:
+                    for part in pool.map(
+                            lambda c: _serialize_elements_chunk(c, mesh.elements),
+                            elem_chunks):
+                        elements_out.update(part)
+            print(
+                '\tBinary results export: %d worker threads '
+                '(%d nodes, %d elements)'
+                % (workers, len(node_ids), len(element_ids)))
+        else:
+            nodes_out = _serialize_nodes_chunk(node_ids, mesh.nodes)
+            elements_out = _serialize_elements_chunk(element_ids, mesh.elements)
+
         nfmt_out = None
         if getattr(mesh, 'NFMT', None):
             nfmt_out = {str(int(k)): int(v) for k, v in mesh.NFMT.items()}
@@ -92,6 +150,13 @@ def build_out_payload(solver):
             meta['modeshapes'] = int(req.get('modeshapes', n_modes) or n_modes)
         solutions_meta[name] = meta
 
+    modal_exports = {}
+    try:
+        from modal_dynamic_io import attach_modal_exports_to_solver
+        modal_exports = attach_modal_exports_to_solver(solver)
+    except Exception:
+        pass
+
     constraints_out = []
     try:
         from results_sets import serialize_solver_constraints
@@ -107,14 +172,15 @@ def build_out_payload(solver):
         'elementsets': _to_plain(solver.elementsets),
         'constraints': constraints_out,
         'solutions': solutions_meta,
+        'modal_dynamics': modal_exports,
         'meshes': meshes,
     }
 
 
-def save_out_file(path, solver):
+def save_out_file(path, solver, num_workers=None):
     """Write solver results to *path* (msgpack)."""
     _require_msgpack()
-    payload = build_out_payload(solver)
+    payload = build_out_payload(solver, num_workers=num_workers)
     with open(path, 'wb') as f:
         f.write(msgpack.packb(payload, use_bin_type=True))
 
@@ -160,4 +226,10 @@ def save_solver_out(solver):
     path = solver.name + '.out'
     if os.path.exists(path):
         print('\tOverwriting solution file ' + path + '\n')
-    save_out_file(path, solver)
+    num_workers = None
+    try:
+        from linear_solve import configured_solver_threads
+        num_workers = configured_solver_threads()
+    except Exception:
+        pass
+    save_out_file(path, solver, num_workers=num_workers)

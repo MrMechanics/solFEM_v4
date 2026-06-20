@@ -535,14 +535,24 @@ def boundary_triangles_from_mesh(mesh):
         et = getattr(el, 'type', '')
         if et == 'TET4N':
             n = [nd.number for nd in el.nodes[:4]]
+            _add_face(n[0], n[1], n[2])
+            _add_face(n[0], n[1], n[3])
+            _add_face(n[0], n[2], n[3])
+            _add_face(n[1], n[2], n[3])
         elif et == 'TET10N':
             n = [nd.number for nd in el.nodes[:4]]
-        else:
-            continue
-        _add_face(n[0], n[1], n[2])
-        _add_face(n[0], n[1], n[3])
-        _add_face(n[0], n[2], n[3])
-        _add_face(n[1], n[2], n[3])
+            _add_face(n[0], n[1], n[2])
+            _add_face(n[0], n[1], n[3])
+            _add_face(n[0], n[2], n[3])
+            _add_face(n[1], n[2], n[3])
+        elif et in ('HEX8N', 'HEX20N', 'TRI3N', 'TRI6N', 'QUAD4N', 'QUAD8N'):
+            from results import element_facenodes
+            nnums = [int(nd.number) for nd in el.nodes]
+            for face in element_facenodes(et):
+                if len(face) < 3:
+                    continue
+                _add_face(
+                    nnums[face[0]], nnums[face[1]], nnums[face[2]])
 
     return [face_orient[k] for k, v in face_count.items() if v == 1]
 
@@ -602,6 +612,18 @@ def boundary_skin_node_triangles(mesh, facenodes_fn=None):
                     skin.append(tuple(
                         int(el.nodes[i].number) for i in local_triple))
                     break
+    has_volume_hex = any(
+        getattr(el, 'type', '') in ('HEX8N', 'HEX20N')
+        for el in mesh.elements.values())
+    has_2d = any(
+        getattr(el, 'type', '') in ('TRI3N', 'TRI6N', 'QUAD4N', 'QUAD8N')
+        for el in mesh.elements.values())
+    if has_volume_hex or has_2d:
+        seen = set(skin)
+        for tri in boundary_triangles_from_mesh(mesh):
+            if tri not in seen:
+                skin.append(tri)
+                seen.add(tri)
     return skin
 
 

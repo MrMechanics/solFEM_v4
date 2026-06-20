@@ -22,7 +22,8 @@ from modeler import *
 from model_io import save_model_to_mod, load_model_from_mod
 from sol_export import export_model_to_sol, SolExportError, default_fe_solution_results
 from sol_sets import ALL_ELEMENTS_SET_NAME, ALL_NODES_SET_NAME
-from fe_solver import run_fe_solver, FESolverError
+from fe_solver import (
+    run_fe_solver, FESolverError, sol_file_needs_processor_prompt)
 from parts import import_step_file_as_parts
 from results import (
     load_out_into_model,
@@ -567,6 +568,22 @@ is an OpenGL widget running inside this framework.
         self._results_field_combo.currentIndexChanged.connect(
             self._on_results_field_combo_changed)
         self._results_field_combo_action = None
+
+        self._results_solution_combo = QtWidgets.QComboBox(self)
+        self._results_solution_combo.setMinimumWidth(160)
+        self._results_solution_combo.setToolTip(
+            'Analysis solution in the open *.out file (Static, Eigenmodes, …)')
+        self._results_solution_combo.setEnabled(False)
+        self._results_solution_combo.currentIndexChanged.connect(
+            self._on_results_solution_combo_changed)
+        self._results_solution_combo_action = None
+
+        self._results_modal_plot_btn = QtWidgets.QToolButton(self)
+        self._results_modal_plot_btn.setText('Plot')
+        self._results_modal_plot_btn.setToolTip(
+            'Plot modal-dynamics time history (matplotlib)')
+        self._results_modal_plot_btn.clicked.connect(self._plot_modal_results)
+        self._results_modal_plot_btn_action = None
 
         ic_hl_ns = QtGui.QIcon('../Icons/icon_highlight_nodeset.png')
         ic_hl_es = QtGui.QIcon('../Icons/icon_highlight_elementset.png')
@@ -1318,11 +1335,16 @@ is an OpenGL widget running inside this framework.
 
             sol_lbl = session.active_solution or (
                 session.solution_names[0] if session.solution_names else '?')
-            stype = session.solution_type(sol_lbl)
-            sol_row = QtWidgets.QTreeWidgetItem(
-                ['Solution: %s' % sol_lbl, stype or ''])
-            sol_row.setData(0, QtCore.Qt.UserRole, ('results_solution', sol_lbl))
-            root.addChild(sol_row)
+            sec_sol = self._tree_section('Solutions')
+            for name in session.solution_names:
+                stype = session.solution_type(name) or '?'
+                label = name if len(session.solution_names) < 2 else '%s (%s)' % (name, stype)
+                ch = QtWidgets.QTreeWidgetItem([label, stype])
+                ch.setData(0, QtCore.Qt.UserRole, ('results_solution', name))
+                if name == sol_lbl:
+                    ch.setSelected(True)
+                sec_sol.addChild(ch)
+            root.addChild(sec_sol)
 
             src = session.sets_source
             if src:
@@ -1451,19 +1473,27 @@ is an OpenGL widget running inside this framework.
             return
         session.active_solution = solution_name
         session._display_dirty = True
+        session._results_build_key = None
         cr = dict(self.model.currentResults or {})
         cr['solution'] = solution_name
-        self.model.currentResults = cr
         if session.is_eigenmodes(solution_name):
             cr['result'] = 'modeshapes'
             cr['subresult'] = 'Mode1'
+            self.viewer.viewFrame = 0
+        elif session.is_modaldynamic(solution_name):
+            cr['result'] = 'modaldynamic'
+            cr['subresult'] = ''
         else:
             cr['result'] = 'displacement'
             cr['subresult'] = 'magnitude'
         self.model.currentResults = cr
+        self._refresh_results_solution_selector()
         self._refresh_results_field_selector()
+        self._update_results_animation_actions()
+        self.viewer.sync_eigen_animation_timer()
         self.viewer.updateDisplayList()
         self.viewer.update()
+        self.statusBar().showMessage('  Solution: %s  ' % solution_name)
 
     def _sync_assembly_tree_selection(self):
         if not getattr(self, '_model_tree', None) or not self.model.active_instance_id:
@@ -2347,6 +2377,12 @@ is an OpenGL widget running inside this framework.
             return False
         return session.is_eigenmodes(self._active_results_solution())
 
+    def _results_is_modaldynamic(self):
+        session = getattr(self.model, 'out_results', None)
+        if session is None:
+            return False
+        return session.is_modaldynamic(self._active_results_solution())
+
     def _tb_results_highlight_widgets(self, tb):
         """Toolbar widgets: Highlight nodeset / elementset (results file sets only)."""
         if self._results_nodeset_highlight_tb_action is None:
@@ -2456,6 +2492,14 @@ is an OpenGL widget running inside this framework.
         if is_eigen:
             tb.addSeparator()
         tb.addAction(self._ta['previousmode'])
+        if self._results_solution_combo_action is None:
+            self._results_solution_combo_action = tb.addWidget(
+                self._results_solution_combo)
+        else:
+            owner = self._results_solution_combo_action.parentWidget()
+            if owner is not None and owner is not tb:
+                owner.removeAction(self._results_solution_combo_action)
+            tb.addAction(self._results_solution_combo_action)
         if self._results_field_combo_action is None:
             self._results_field_combo_action = tb.addWidget(self._results_field_combo)
         else:
@@ -2464,8 +2508,56 @@ is an OpenGL widget running inside this framework.
                 owner.removeAction(self._results_field_combo_action)
             tb.addAction(self._results_field_combo_action)
         tb.addAction(self._ta['nextmode'])
+        is_modal = self._results_is_modaldynamic()
+        if self._results_modal_plot_btn_action is None:
+            self._results_modal_plot_btn_action = tb.addWidget(
+                self._results_modal_plot_btn)
+        else:
+            owner = self._results_modal_plot_btn_action.parentWidget()
+            if owner is not None and owner is not tb:
+                owner.removeAction(self._results_modal_plot_btn_action)
+            tb.addAction(self._results_modal_plot_btn_action)
+        self._results_modal_plot_btn.setVisible(is_modal)
+        self._results_modal_plot_btn.setEnabled(is_modal)
+        self._refresh_results_solution_selector()
         self._refresh_results_field_selector()
         self._update_results_animation_actions()
+
+    def _refresh_results_solution_selector(self):
+        """Fill the solution dropdown when a multi-solution *.out* is open."""
+        combo = getattr(self, '_results_solution_combo', None)
+        if combo is None:
+            return
+        combo.blockSignals(True)
+        combo.clear()
+        session = getattr(self.model, 'out_results', None)
+        if session is None or not session.solution_names:
+            combo.setEnabled(False)
+            combo.blockSignals(False)
+            return
+        active = session.active_solution or session.solution_names[0]
+        for name in session.solution_names:
+            stype = session.solution_type(name)
+            label = name if not stype else '%s (%s)' % (name, stype)
+            combo.addItem(label, name)
+        idx = session.solution_names.index(active) if active in session.solution_names else 0
+        combo.setCurrentIndex(idx)
+        combo.setEnabled(len(session.solution_names) > 1)
+        combo.blockSignals(False)
+
+    def _on_results_solution_combo_changed(self, index):
+        if index < 0:
+            return
+        combo = getattr(self, '_results_solution_combo', None)
+        if combo is None:
+            return
+        name = combo.itemData(index)
+        if name is None:
+            name = combo.itemText(index)
+        session = getattr(self.model, 'out_results', None)
+        if session is None or name == session.active_solution:
+            return
+        self._set_active_results_solution(str(name))
 
     def _update_results_animation_actions(self):
         """Show play/pause and speed only for eigenmode results."""
@@ -2515,6 +2607,24 @@ is an OpenGL widget running inside this framework.
             m = parse_mode_index(cr.get('subresult'))
             if 0 <= m < combo.count():
                 combo.setCurrentIndex(m)
+        elif self._results_is_modaldynamic():
+            from modal_plot import modal_plot_entries
+            sol = self._active_results_solution()
+            entries, _time = modal_plot_entries(session, sol)
+            combo.setEnabled(bool(entries))
+            for ent in entries:
+                entity_kind, entity_id, result_key, component, label = ent
+                combo.addItem(label, ('modal', entity_kind, entity_id,
+                                      result_key, component))
+            sel = cr.get('modal_selection')
+            if isinstance(sel, (tuple, list)) and len(sel) >= 5:
+                target = tuple(sel[:5])
+                for i in range(combo.count()):
+                    if combo.itemData(i) == target:
+                        combo.setCurrentIndex(i)
+                        break
+            elif combo.count() > 0:
+                combo.setCurrentIndex(0)
         else:
             combo.setEnabled(True)
             for result_type, subresult, label in STATIC_DISPLAY_FIELDS:
@@ -2525,6 +2635,37 @@ is an OpenGL widget running inside this framework.
                 combo.setCurrentIndex(idx)
         combo.blockSignals(False)
         self._update_results_animation_actions()
+        plot_btn = getattr(self, '_results_modal_plot_btn', None)
+        if plot_btn is not None:
+            is_modal = self._results_is_modaldynamic()
+            plot_btn.setVisible(is_modal)
+            plot_btn.setEnabled(is_modal and combo.isEnabled())
+
+    def _plot_modal_results(self):
+        session = getattr(self.model, 'out_results', None)
+        if session is None or not self._results_is_modaldynamic():
+            QtWidgets.QMessageBox.information(
+                self, 'Modal plot', 'Open a ModalDynamic *.out file first.')
+            return
+        combo = getattr(self, '_results_field_combo', None)
+        if combo is None or combo.currentIndex() < 0:
+            return
+        data = combo.itemData(combo.currentIndex())
+        if not isinstance(data, (tuple, list)) or not data or data[0] != 'modal':
+            QtWidgets.QMessageBox.information(
+                self, 'Modal plot', 'Select a time-history series in the dropdown.')
+            return
+        _tag, entity_kind, entity_id, result_key, component = data[:5]
+        sol = self._active_results_solution()
+        try:
+            from modal_plot import plot_modal_series
+            plot_modal_series(
+                session, sol, entity_kind, entity_id, result_key, component,
+                parent=self)
+            self.statusBar().showMessage(
+                '  Plotted %s  ' % combo.currentText())
+        except Exception as exc:
+            QtWidgets.QMessageBox.warning(self, 'Modal plot', str(exc))
 
     def _on_results_field_combo_changed(self, index):
         if index < 0:
@@ -2539,6 +2680,13 @@ is an OpenGL widget running inside this framework.
             else:
                 new_m = int(data)
             self._set_eigenmode_index(new_m, update_combo=False)
+            return
+        if self._results_is_modaldynamic():
+            if isinstance(data, (tuple, list)) and data and data[0] == 'modal':
+                cr = dict(self.model.currentResults or {})
+                cr['result'] = 'modaldynamic'
+                cr['modal_selection'] = tuple(data)
+                self.model.currentResults = cr
             return
         if isinstance(data, (tuple, list)) and len(data) >= 2:
             self._apply_static_field(data[0], data[1], update_combo=False)
@@ -2882,6 +3030,7 @@ is an OpenGL widget running inside this framework.
             log('  [timing] center_model: %.1f ms' % ((t4 - t) * 1000.0))
             t = t4
         log('Refreshing result selectors...')
+        self._refresh_results_solution_selector()
         self._refresh_results_field_selector()
         self._update_results_animation_actions()
         t5 = time.perf_counter()
@@ -3372,23 +3521,15 @@ is an OpenGL widget running inside this framework.
         )
         if not ok:
             return
-        session.active_solution = choice
-        self.model.currentResults['solution'] = choice
-        if session.is_eigenmodes(choice):
-            self.model.currentResults['result'] = 'modeshapes'
-            self.model.currentResults['subresult'] = mode_subresult_name(0)
-            self.viewer.viewFrame = 0
-        session._display_dirty = True
-        session._results_build_key = None
-        self._refresh_results_field_selector()
-        self._update_results_animation_actions()
-        self.viewer.updateDisplayList()
-        self.viewer.update()
+        self._set_active_results_solution(str(choice))
 
     def selectResult(self):
         if getattr(self.model, 'out_results', None) is None:
             QtWidgets.QMessageBox.information(
                 self, 'Current result', 'Open a *.out results file first.')
+            return
+        if self._results_is_modaldynamic():
+            self._plot_modal_results()
             return
         combo = getattr(self, '_results_field_combo', None)
         if combo is not None and combo.isEnabled():
@@ -4131,8 +4272,12 @@ is an OpenGL widget running inside this framework.
             QtWidgets.QMessageBox.critical(
                 self, 'Eigenmodes', 'Export failed:\n%s' % exc)
             return
+        num_threads = self._prompt_solver_processors('Eigenmodes solver')
+        if num_threads is None:
+            self.statusBar().showMessage('  Eigenmodes solver cancelled  ')
+            return
         try:
-            run_fe_solver(path)
+            run_fe_solver(path, num_threads=num_threads)
         except FESolverError as exc:
             QtWidgets.QMessageBox.warning(self, 'Eigenmodes', str(exc))
             return
@@ -4544,6 +4689,31 @@ is an OpenGL widget running inside this framework.
             sol['results'] = new_results
         self.model.mark_modified()
         self.refreshModelTrees()
+    def _prompt_solver_processors(self, title='FE solver'):
+        """Ask how many processors to use for MKL PARDISO-backed solves."""
+        from linear_solve import default_solver_thread_count, pypardiso_available
+
+        max_cpus = default_solver_thread_count()
+        default = max_cpus
+        note = (
+            'Used for parallel matrix assembly and sparse direct solves '
+            '(static stiffness and eigenmode shift-invert) via Intel MKL PARDISO.')
+        if not pypardiso_available():
+            note += (
+                '\n\npypardiso is not available; the solver will use '
+                'SciPy SuperLU (single-threaded).')
+        val, ok = QtWidgets.QInputDialog.getInt(
+            self,
+            title,
+            'Number of processors:\n\n%s' % note,
+            default,
+            1,
+            max_cpus,
+            1)
+        if not ok:
+            return None
+        return int(val)
+
     def runSolver(self):
         path, _ = QtWidgets.QFileDialog.getOpenFileName(
             self,
@@ -4553,13 +4723,23 @@ is an OpenGL widget running inside this framework.
         )
         if not path:
             return
+        num_threads = None
+        if sol_file_needs_processor_prompt(path):
+            num_threads = self._prompt_solver_processors('FE solver')
+            if num_threads is None:
+                self.statusBar().showMessage('  Solver cancelled  ')
+                return
         try:
             self._run_with_status_dialog(
                 title='FE solver',
                 intro='Running solver. Status output is shown below.',
                 work_fn=lambda append: (
                     append('Starting solver for: %s' % os.path.basename(path)),
-                    run_fe_solver(path)
+                    append(
+                        'Solver processors: %d' % num_threads
+                        if num_threads is not None else
+                        'No Static / Eigenmodes solution in deck'),
+                    run_fe_solver(path, num_threads=num_threads)
                 ),
             )
         except FESolverError as exc:
@@ -4781,13 +4961,29 @@ is an OpenGL widget running inside this framework.
         if self._results_is_eigenmodes():
             self._step_eigenmode(-1)
             return
+        if self._results_is_modaldynamic():
+            self._step_modal_series(-1)
+            return
         self._step_solution(-1)
 
     def nextSolution(self):
         if self._results_is_eigenmodes():
             self._step_eigenmode(1)
             return
+        if self._results_is_modaldynamic():
+            self._step_modal_series(1)
+            return
         self._step_solution(1)
+
+    def _step_modal_series(self, delta):
+        combo = getattr(self, '_results_field_combo', None)
+        if combo is None or combo.count() < 2:
+            return
+        idx = combo.currentIndex() + int(delta)
+        if idx < 0 or idx >= combo.count():
+            return
+        combo.setCurrentIndex(idx)
+        self._plot_modal_results()
 
     def _step_solution(self, delta):
         session = getattr(self.model, 'out_results', None)
@@ -4815,23 +5011,7 @@ is an OpenGL widget running inside this framework.
             print('\n\tLast solution in file: %s' % names[-1])
             return
         choice = names[new_idx]
-        session.active_solution = choice
-        cr = self.model.currentResults or {}
-        cr['solution'] = choice
-        if session.is_eigenmodes(choice):
-            cr['result'] = 'modeshapes'
-            if not str(cr.get('subresult', '')).lower().startswith('mode'):
-                cr['subresult'] = 'Mode1'
-            self.viewer.viewFrame = 0
-        self.model.currentResults = cr
-        session._display_dirty = True
-        session._results_build_key = None
-        self._refresh_results_field_selector()
-        self._update_results_animation_actions()
-        self.viewer.sync_eigen_animation_timer()
-        self.viewer.updateDisplayList()
-        self.viewer.update()
-        self.statusBar().showMessage('  Solution: %s  ' % choice)
+        self._set_active_results_solution(choice)
 
     def _step_eigenmode(self, delta):
         session = getattr(self.model, 'out_results', None)

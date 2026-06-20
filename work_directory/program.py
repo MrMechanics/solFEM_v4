@@ -13,7 +13,8 @@ sys.path.insert(1, '../Modules')
 
 from interfacer import *
 from solver import *
-from fe_solver import run_fe_solver, FESolverError
+from fe_solver import run_fe_solver, FESolverError, sol_file_needs_processor_prompt
+from linear_solve import configure_solver_threads, default_solver_thread_count
 
 
 
@@ -47,12 +48,32 @@ if __name__ == '__main__':
 			engine = input('\tsolver engine [n/l] (default n): ').strip().lower()
 			if engine in ('', 'n'):
 				try:
-					run_fe_solver(fname)
+					num_threads = None
+					if sol_file_needs_processor_prompt(fname):
+						max_cpus = default_solver_thread_count()
+						thr = input(
+							'\n\tprocessors for solver [1-%d] (default %d): '
+							% (max_cpus, max_cpus)).strip()
+						num_threads = (
+							int(thr) if thr else max_cpus)
+						num_threads = max(1, min(max_cpus, num_threads))
+					run_fe_solver(fname, num_threads=num_threads)
 				except FESolverError as e:
 					print('\n\tFE solver aborted:', e)
 			elif engine in ('l', 'legacy'):
 				inputobj = SolFileData(fname)
 				if inputobj.input_error == False:
+					num_threads = None
+					if any(s.get('type') in ('Static', 'Eigenmodes')
+						   for s in inputobj.solutions.values()):
+						max_cpus = default_solver_thread_count()
+						thr = input(
+							'\n\tprocessors for solver [1-%d] (default %d): '
+							% (max_cpus, max_cpus)).strip()
+						num_threads = (
+							int(thr) if thr else max_cpus)
+						num_threads = max(1, min(max_cpus, num_threads))
+						configure_solver_threads(num_threads)
 					model = Solver(inputobj)
 				else:
 					print('\n\tSolver aborted because of input error(s).')
