@@ -14,1120 +14,1417 @@ import numpy as np
 import scipy.sparse as sp
 import matplotlib.pyplot as plt
 
+from signaler import *
 from math import sqrt
 from timeit import time
 from scipy.sparse.linalg import ArpackNoConvergence
 from scipy.linalg import eigh
-from scipy.integrate import odeint
-try:
-	# SciPy >= 1.11 renamed cumtrapz -> cumulative_trapezoid.
-	from scipy.integrate import cumulative_trapezoid as cumtrapz
-except ImportError:
-	from scipy.integrate import cumtrapz
-from scipy.fft import fft, ifft
+from scipy.integrate import cumulative_trapezoid
+from resultfields import (
+    enrichElementFieldResults, scalarKeys, resolveSubresult,
+    fieldKeysForElementType, extremeNodalFieldValues, TEXT_HEADER_LABELS,
+    HISTORY_NODE_RESULTS, HISTORY_ELEMENT_RESULTS,
+    NODE_DOF_NAMES, strainTreeKey, historyFieldKeys,
+    as1d, complexParts,
+)
+from modesio import (
+    writeModFile as write_mod_file,
+    applyModPackage, computeBaseMotionTransforms,
+)
 
 
+
+
+
+class HistoryResultMixin(object):
+    '''
+    Shared node/element history (ModalDynamic) and FRF (SteadyState) result
+    collection: plot vs text targets, extra displacement DOFs for stress/strain,
+    and per-element field recovery from a nodal displacement history.
+    '''
+
+    def _requestedSetMembers(self, result, kind):
+        '''kind is 'plot' or 'text'. Returns the nodeset/elementset members.'''
+        if result not in self.results or kind not in self.results[result]:
+            return []
+        set_id = self.results[result][kind]
+        if result in HISTORY_NODE_RESULTS:
+            src = self.nodesets
+        else:
+            src = self.elementsets
+        if set_id not in src:
+            return []
+        return list(src[set_id])
+
+    def _requestedNodes(self, result):
+        nodes = []
+        seen = set()
+        for kind in ('plot', 'text'):
+            for node in self._requestedSetMembers(result, kind):
+                if node not in seen:
+                    seen.add(node)
+                    nodes.append(node)
+        return nodes
+
+    def _requestedElements(self, result):
+        elements = []
+        seen = set()
+        for kind in ('plot', 'text'):
+            for elm in self._requestedSetMembers(result, kind):
+                if elm not in seen:
+                    seen.add(elm)
+                    elements.append(elm)
+        return elements
+
+    def _recordPlotTargets(self):
+        self.plot_nodes = {res: [] for res in HISTORY_NODE_RESULTS}
+        self.plot_elements = {res: [] for res in HISTORY_ELEMENT_RESULTS}
+        for res in HISTORY_NODE_RESULTS:
+            nodes = self._requestedSetMembers(res, 'plot')
+            self.plot_nodes[res] = sorted(n for n in nodes if n in self.mesh.nodes)
+        for res in HISTORY_ELEMENT_RESULTS:
+            elms = self._requestedSetMembers(res, 'plot')
+            self.plot_elements[res] = sorted(e for e in elms if e in self.mesh.elements)
+        if getattr(self, 'hasBaseMotion', False):
+            acc = self.plot_nodes.setdefault('acceleration', [])
+            if 0 not in acc:
+                self.plot_nodes['acceleration'] = [0] + acc
+
+    def _nodeDofGdofs(self, node):
+        mapping = {}
+        if node not in self.mesh.nodes:
+            return mapping
+        m = 0
+        for nfs in range(6):
+            if self.mesh.nodes[node].NFS[nfs] == 1:
+                mapping[NODE_DOF_NAMES[nfs]] = self.mesh.NFMT[node] + m
+                m += 1
+        return mapping
+
+    def _collectUserNodeMaps(self):
+        '''node -> {dof_name: gdof} for each requested node result.'''
+        maps = {res: {} for res in HISTORY_NODE_RESULTS}
+        for result in HISTORY_NODE_RESULTS:
+            only_dof = None
+            if result in self.results and 'result DOF' in self.results[result]:
+                only_dof = self.results[result]['result DOF'] - 1
+            for node in self._requestedNodes(result):
+                if node not in self.mesh.nodes:
+                    continue
+                mapping = self._nodeDofGdofs(node)
+                if only_dof is not None:
+                    want = NODE_DOF_NAMES[only_dof] if 0 <= only_dof < 6 else None
+                    if want in mapping:
+                        mapping = {want: mapping[want]}
+                    else:
+                        print('\n\tWARNING:\n\tSelected DOF for results at node', node, 'is not available')
+                        print('\tfor this type of element. Calculating results for all DOFs in node.')
+                maps[result][node] = mapping
+        return maps
+
+    def _extraDispGdofsForElements(self):
+        gdofs = []
+        seen = set()
+        elm_ids = set(self._requestedElements('stress')) | set(self._requestedElements('strain'))
+        for eid in elm_ids:
+            elm = self.mesh.elements.get(eid)
+            if elm is None:
+                continue
+            for node_obj in elm.nodes:
+                for gdof in self._nodeDofGdofs(node_obj.number).values():
+                    if gdof not in seen:
+                        seen.add(gdof)
+                        gdofs.append(gdof)
+        return gdofs
+
+    def _elementNodalU(self, element, u_by_gdof, index):
+        u = []
+        for node_obj in element.nodes:
+            for gdof in self._nodeDofGdofs(node_obj.number).values():
+                series = u_by_gdof.get(gdof)
+                if series is None:
+                    u.append(0.0)
+                else:
+                    u.append(series[index])
+        return np.asarray(u)
+
+    def _extractElementScalars(self, element, scratch, field, keys):
+        sol_data = element.solutions.get(scratch, {})
+        if field not in sol_data or 'nodal' not in sol_data[field]:
+            return None
+        return extremeNodalFieldValues(sol_data[field]['nodal'], keys)
+
+    def _recoverElementHistories(self, u_by_gdof, n_samples, complex_u=False):
+        '''
+        Fill self.stress / self.strain from displacement history at element nodes.
+        Real (ModalDynamic): one scalar series per component.
+        Complex (SteadyState): REAL / IMAG / MAGN / PHASE per tensor component.
+        '''
+        want_stress = 'stress' in self.results
+        want_strain = 'strain' in self.results
+        self.stress = {}
+        self.strain = {}
+        if not (want_stress or want_strain):
+            return
+        elm_ids = sorted(set(self._requestedElements('stress')) |
+                         set(self._requestedElements('strain')))
+        if not elm_ids:
+            return
+        print('\tCalculating element stresses/strains...')
+        scratch = self.name + '_hist'
+        include_invariants = not complex_u
+        for eid in elm_ids:
+            elm = self.mesh.elements.get(eid)
+            if elm is None:
+                continue
+            stress_keys = historyFieldKeys(elm.type, 'stress', include_invariants) if want_stress else []
+            strain_keys = historyFieldKeys(elm.type, 'strain', include_invariants) if want_strain else []
+            if want_stress and stress_keys:
+                if complex_u:
+                    self.stress[eid] = {k: {'REAL': np.zeros(n_samples),
+                                            'IMAG': np.zeros(n_samples)}
+                                        for k in stress_keys}
+                else:
+                    self.stress[eid] = {k: np.zeros(n_samples) for k in stress_keys}
+            if want_strain and strain_keys:
+                store_keys = [strainTreeKey(k) for k in strain_keys]
+                if complex_u:
+                    self.strain[eid] = {k: {'REAL': np.zeros(n_samples),
+                                            'IMAG': np.zeros(n_samples)}
+                                        for k in store_keys}
+                else:
+                    self.strain[eid] = {k: np.zeros(n_samples) for k in store_keys}
+
+            for i in range(n_samples):
+                u = self._elementNodalU(elm, u_by_gdof, i)
+                if elm.solutions is None:
+                    elm.solutions = {}
+                if complex_u:
+                    u_re = np.real(u).astype(float)
+                    u_im = np.imag(u).astype(float)
+                    for part, u_part in (('REAL', u_re), ('IMAG', u_im)):
+                        elm.solutions[scratch] = {}
+                        elm.calcStrain(u_part, want_strain, want_stress, scratch)
+                        enrichElementFieldResults(elm, scratch)
+                        if want_stress and eid in self.stress:
+                            vals = self._extractElementScalars(elm, scratch, 'stress', stress_keys)
+                            if vals is not None:
+                                for k in stress_keys:
+                                    self.stress[eid][k][part][i] = float(vals.get(k, 0.0))
+                        if want_strain and eid in self.strain:
+                            vals = self._extractElementScalars(elm, scratch, 'strain', strain_keys)
+                            if vals is not None:
+                                for k in strain_keys:
+                                    self.strain[eid][strainTreeKey(k)][part][i] = float(vals.get(k, 0.0))
+                    elm.solutions.pop(scratch, None)
+                else:
+                    elm.solutions[scratch] = {}
+                    elm.calcStrain(np.real(u).astype(float), want_strain, want_stress, scratch)
+                    enrichElementFieldResults(elm, scratch)
+                    if want_stress and eid in self.stress:
+                        vals = self._extractElementScalars(elm, scratch, 'stress', stress_keys)
+                        if vals is not None:
+                            for k in stress_keys:
+                                self.stress[eid][k][i] = float(vals.get(k, 0.0))
+                    if want_strain and eid in self.strain:
+                        vals = self._extractElementScalars(elm, scratch, 'strain', strain_keys)
+                        if vals is not None:
+                            for k in strain_keys:
+                                self.strain[eid][strainTreeKey(k)][i] = float(vals.get(k, 0.0))
+                    elm.solutions.pop(scratch, None)
+
+        if complex_u:
+            for store in (self.stress, self.strain):
+                for eid in store:
+                    for k in store[eid]:
+                        re = store[eid][k]['REAL']
+                        im = store[eid][k]['IMAG']
+                        store[eid][k]['MAGN'] = np.hypot(re, im)
+                        store[eid][k]['PHASE'] = np.degrees(np.arctan2(im, re))
+
+    def _storeComplexNodeMap(self, dest, node_map, series, free_row):
+        for node, dofs in node_map.items():
+            dest[node] = {}
+            for dof, gdof in dofs.items():
+                if gdof not in free_row:
+                    continue
+                c = np.asarray(series[free_row[gdof], :]).reshape(-1)
+                dest[node][dof] = complexParts(c)
 
 
 class Solution(object):
-	'''
+    '''
 Base class for Finite Element solver. Takes
 input in the form of vectors and matrices,
 and generates results as requested.
 '''
-	def __init__(self,name,mesh):
-		self.name = name
-		self.mesh = mesh
-
-	def _set_ref_in_collection(self, ref, collection):
-		"""True if *ref* is an explicit set name/id in *collection* (not a result DOF)."""
-		return ref in (collection or {})
-
-	def _elements_for_result(self, result_name):
-		"""
-		Elements to post-process for a result block.
-
-		``STRESS, plot, 4`` means DOF/component 4, not element set 4. Only use
-		``elementsets[ref]`` when *ref* is a defined set name/id.
-		"""
-		spec = self.results.get(result_name) or {}
-		for key in ('plot', 'text'):
-			if key in spec and self._set_ref_in_collection(spec[key], self.elementsets):
-				return list(self.elementsets[spec[key]])
-		return list(self.mesh.elements.keys())
-
-	def _nodes_for_result(self, result_name):
-		"""Nodes to post-process; same DOF vs set distinction as elements."""
-		spec = self.results.get(result_name) or {}
-		for key in ('plot', 'text'):
-			if key in spec and self._set_ref_in_collection(spec[key], self.nodesets):
-				return list(self.nodesets[spec[key]])
-		return list(self.mesh.nodes.keys())
-
-	def _elements_plot_set(self, result_name):
-		"""Element ids kept for plotting (all mesh elements if plot value is a DOF)."""
-		spec = self.results.get(result_name) or {}
-		if 'plot' not in spec:
-			return set()
-		ref = spec['plot']
-		if self._set_ref_in_collection(ref, self.elementsets):
-			return set(self.elementsets[ref])
-		return set(self.mesh.elements.keys())
-
-	def _nodes_plot_set(self, result_name):
-		if 'plot' not in (self.results.get(result_name) or {}):
-			return set()
-		ref = self.results[result_name]['plot']
-		if self._set_ref_in_collection(ref, self.nodesets):
-			return set(self.nodesets[ref])
-		return set(self.mesh.nodes.keys())
-
-	def _result_component(self, result_name):
-		"""1-based component index for plotting (legacy plot-only int included)."""
-		spec = self.results.get(result_name) or {}
-		if 'result DOF' in spec:
-			return spec['result DOF']
-		plot = spec.get('plot')
-		if isinstance(plot, int) and not self._set_ref_in_collection(plot, self.nodesets):
-			return plot
-		return None
-
-	def _nodes_for_result_key(self, result_name, key):
-		spec = self.results.get(result_name) or {}
-		if key not in spec:
-			return []
-		ref = spec[key]
-		if self._set_ref_in_collection(ref, self.nodesets):
-			return list(self.nodesets[ref])
-		if isinstance(ref, int) and ref in self.nodesets:
-			return list(self.nodesets[ref])
-		return list(self.mesh.nodes.keys())
-
-	def applyBoundaryConditions(self):
-		'''
-	Applies boundary conditions specified in the input
-	file to the global stiffness and mass matrices.
-
-	self.K_11		- Part of stiffness matrix arranged
-					  so as to exclude DOFs
-					  found in self.fixedDOFs.
-	self.K_12		- Part of stiffness matrix arranged
-					  with regards to boundary 
-					  displacements found in
-					  self.fixedDOFs.
-	self.K_22		- Part of stiffness matrix arranged
-					  so as to include only DOFs found
-					  in self.fixedDOFs.
-	self.M_11		- Part of Mass matrix arranged so
-					  as to not include DOFs from
-					  self.fixedDOFs. Used with K11 to
-					  solve eigenfrequencies and 
-					  eigenvectors.
-	self.fixedDOFs 	- DOFs with a fixed displacement.
-	self.mesh.NFMT	- Node Freedom Map Table.
-	self.index11	- List of DOFs for sorting K_11,
-					  K_12 and M_11, given K, K_mpc
-					  and M.
-	'''
-		self.fixedDOFs = {}
-		for bound in self.boundaries:
-			self.boundaries[bound].setDegreeOfFreedomBoundary(self.mesh)
-			for DOF in self.boundaries[bound].fixed:
-				self.fixedDOFs[DOF] = self.boundaries[bound].fixed[DOF]
-
-		from matrix_partition import partition_constrained_system
-
-		if hasattr(self, 'K_mpc'):
-			n_dof = self.mesh.nDOFs + len(self.MPCs)
-			K_src = self.K_mpc
-		else:
-			n_dof = self.mesh.nDOFs
-			K_src = self.mesh.K
-
-		need_blocks = self.type in (
-			'Static', 'StaticPlastic', 'Eigenmodes', 'ModalDynamic')
-		mass_diag = None
-		if self.mesh.needMassMatrix:
-			if hasattr(self, 'K_mpc'):
-				mass_diag = np.append(
-					np.asarray(self.mesh.M, dtype=np.float64).ravel(),
-					np.zeros(len(self.MPCs), dtype=np.float64))
-			else:
-				mass_diag = self.mesh.M
-
-		part = partition_constrained_system(
-			K_src, mass_diag, n_dof, self.fixedDOFs, need_blocks)
-
-		self.index11 = part.index11
-		self.free_dofs = part.free_dofs
-		self.fixed_dof_indices = part.fixed_dofs
-		self.K_11 = part.K_11
-		self.K_12 = part.K_12
-		self.K_22 = part.K_22
-		if part.M_11 is not None:
-			self.M_11 = part.M_11
-			self.M_12 = part.M_12
-			self.M_22 = part.M_22
+    def __init__(self,name,mesh):
+        self.name = name
+        self.mesh = mesh
 
 
-	def applyConstraints(self):
-		'''
-	Use constraints input from FEModel to create
-	lagrange multipliers that are applied to the
-	global stiffness matrix.
+    def applyBoundaryConditions(self):
+        '''
+    Applies boundary conditions specified in the input
+    file to the global stiffness and mass matrices.
 
-	self.mesh.K			- Global stiffness matrix.
-	self.K_mpc			- Global stiffness matrix
-						  with multipoint
-						  constraints applied.
-	self.MPCs			- DOFs that have lagrange
-						  multipliers.	
-	'''
-		self.MPCs = {}
-		MPC_count = 0
-		for constr in self.constraints:
-			cobj = self.constraints[constr]
-			cobj.setupNodePairs(self.mesh)
-			if getattr(cobj, 'type', '') == 'TouchLock':
-				from constraints import report_touchlock_after_pairing
-				method = str(getattr(cobj, 'method', 'lagrange')).strip().lower()
-				report_touchlock_after_pairing(cobj, self.mesh)
-				if method == 'penalty':
-					from constraints import apply_touchlock_penalty_to_stiffness
-					apply_touchlock_penalty_to_stiffness(self.mesh, cobj)
-					continue
-			cobj.lagrangeMultipliers(self.mesh)
-			for MPC in cobj.lagrange:
-				self.MPCs[MPC_count] = cobj.lagrange[MPC]
-				MPC_count += 1
+    self.K_11		- Part of stiffness matrix arranged
+                      so as to exclude DOFs
+                      found in self.fixedDOFs.
+    self.K_12		- Part of stiffness matrix arranged
+                      with regards to boundary 
+                      displacements found in
+                      self.fixedDOFs.
+    self.K_22		- Part of stiffness matrix arranged
+                      so as to include only DOFs found
+                      in self.fixedDOFs.
+    self.M_11		- Part of Mass matrix arranged so
+                      as to not include DOFs from
+                      self.fixedDOFs. Used with K11 to
+                      solve eigenfrequencies and 
+                      eigenvectors.
+    self.fixedDOFs 	- DOFs with a fixed displacement.
+    self.mesh.NFMT	- Node Freedom Map Table.
+    self.index11	- List of DOFs for sorting K_11,
+                      K_12 and M_11, given K, K_mpc
+                      and M.
+    '''
+        self.fixedDOFs = {}
+        for bound in self.boundaries:
+            self.boundaries[bound].setDegreeOfFreedomBoundary(self.mesh)
+            for DOF in self.boundaries[bound].fixed:
+                self.fixedDOFs[DOF] = self.boundaries[bound].fixed[DOF]
 
-		if len(self.MPCs) != 0:
-			from parallel_assembly import build_k_mpc_matrix
-			self.K_mpc = build_k_mpc_matrix(self.mesh, self.MPCs)
+        if hasattr(self,'K_mpc'):
+            self.index11 = []
+            for DOF in range(self.mesh.nDOFs+len(self.MPCs)):
+                if DOF not in self.fixedDOFs:
+                    self.index11.append(DOF)
+            for DOF in sorted(self.fixedDOFs.keys()):
+                self.index11.append(DOF)
+
+            self.K_11 = self.K_mpc[self.index11[:(self.mesh.nDOFs+len(self.MPCs)-len(self.fixedDOFs))],:] \
+                                    [:,self.index11[:(self.mesh.nDOFs+len(self.MPCs)-len(self.fixedDOFs))]]
+            self.K_12 = self.K_mpc[self.index11,:][:,self.index11][range(0,self.mesh.nDOFs+len(self.MPCs)-len(self.fixedDOFs)),:] \
+                                    [:,range(self.mesh.nDOFs+len(self.MPCs)-len(self.fixedDOFs),self.mesh.nDOFs+len(self.MPCs))]
+            if self.type in ['Eigenmodes', 'ModalDynamic', 'SteadyState']:
+                if len(self.fixedDOFs) > 0:
+                    self.K_22 = self.K_mpc[self.index11,:][:,self.index11][range(self.mesh.nDOFs+len(self.MPCs)-len(self.fixedDOFs),self.mesh.nDOFs+len(self.MPCs)),:] \
+                                            [:,range(self.mesh.nDOFs+len(self.MPCs)-len(self.fixedDOFs),self.mesh.nDOFs+len(self.MPCs))]
+        else:
+            self.index11 = []
+            for DOF in range(self.mesh.nDOFs):
+                if DOF not in self.fixedDOFs:
+                    self.index11.append(DOF)
+            for DOF in sorted(self.fixedDOFs.keys()):
+                self.index11.append(DOF)
+
+            self.K_11 = self.mesh.K[self.index11[:(self.mesh.nDOFs-len(self.fixedDOFs))],:] \
+                                    [:,self.index11[:(self.mesh.nDOFs-len(self.fixedDOFs))]]
+            self.K_12 = self.mesh.K[self.index11,:][:,self.index11][range(0,self.mesh.nDOFs-len(self.fixedDOFs)),:] \
+                                    [:,range(self.mesh.nDOFs-len(self.fixedDOFs),self.mesh.nDOFs)]
+            if self.type in ['Eigenmodes', 'ModalDynamic', 'SteadyState']:
+                if len(self.fixedDOFs) > 0:
+                    self.K_22 = self.mesh.K[self.index11,:][:,self.index11][range(self.mesh.nDOFs-len(self.fixedDOFs),self.mesh.nDOFs),:] \
+                                            [:,range(self.mesh.nDOFs-len(self.fixedDOFs),self.mesh.nDOFs)]
+
+        if self.mesh.needMassMatrix == True:
+            if hasattr(self,'K_mpc'):
+                M = self.mesh.M
+                M = np.append(M,np.zeros(len(self.MPCs)))
+                M = sp.diags(M,0)
+                M = M.tocsc()
+                self.M_11 = M[self.index11[:(self.mesh.nDOFs+len(self.MPCs)-len(self.fixedDOFs))],:] \
+                                [:,self.index11[:(self.mesh.nDOFs+len(self.MPCs)-len(self.fixedDOFs))]]
+                if self.type in ['Eigenmodes', 'ModalDynamic', 'SteadyState']:
+                    if len(self.fixedDOFs) > 0:
+                        self.M_12 = M[self.index11,:][:,self.index11][range(0,self.mesh.nDOFs+len(self.MPCs)-len(self.fixedDOFs)),:] \
+                                            [:,range(self.mesh.nDOFs+len(self.MPCs)-len(self.fixedDOFs),self.mesh.nDOFs+len(self.MPCs))]
+                        self.M_22 = M[self.index11,:][:,self.index11][range(self.mesh.nDOFs+len(self.MPCs)-len(self.fixedDOFs),self.mesh.nDOFs+len(self.MPCs)),:] \
+                                            [:,range(self.mesh.nDOFs+len(self.MPCs)-len(self.fixedDOFs),self.mesh.nDOFs+len(self.MPCs))]
+            else:
+                M = sp.diags(self.mesh.M,0)
+                M = M.tocsc()
+                self.M_11 = M[self.index11[:(self.mesh.nDOFs-len(self.fixedDOFs))],:][:,self.index11[:(self.mesh.nDOFs-len(self.fixedDOFs))]]
+                if self.type in ['Eigenmodes', 'ModalDynamic', 'SteadyState']:
+                    if len(self.fixedDOFs) > 0:
+                        self.M_12 = M[self.index11,:][:,self.index11][range(0,self.mesh.nDOFs-len(self.fixedDOFs)),:] \
+                                            [:,range(self.mesh.nDOFs-len(self.fixedDOFs),self.mesh.nDOFs)]
+                        self.M_22 = M[self.index11,:][:,self.index11][range(self.mesh.nDOFs-len(self.fixedDOFs),self.mesh.nDOFs),:] \
+                                            [:,range(self.mesh.nDOFs-len(self.fixedDOFs),self.mesh.nDOFs)]
+
+
+    def applyConstraints(self):
+        '''
+    Use constraints input from FEModel to create
+    lagrange multipliers that are applied to the
+    global stiffness matrix.
+
+    self.mesh.K			- Global stiffness matrix.
+    self.K_mpc			- Global stiffness matrix
+                          with multipoint
+                          constraints applied.
+    self.MPCs			- DOFs that have lagrange
+                          multipliers.	
+    '''
+        self.MPCs = {}
+        MPC_count = 0
+        for constr in self.constraints:
+            self.constraints[constr].setupNodePairs(self.mesh)
+            self.constraints[constr].lagrangeMultipliers(self.mesh)
+            for MPC in self.constraints[constr].lagrange:
+                self.MPCs[MPC_count] = self.constraints[constr].lagrange[MPC]
+                MPC_count += 1
+
+        if len(self.MPCs) != 0:
+            row = []
+            col = []
+            data = []
+            for elm in self.mesh.elements:
+                elmDOFs = len(self.mesh.elements[elm].K)
+                for j in range(elmDOFs):
+                    for k in range(elmDOFs):
+                        row.append(self.mesh.elements[elm].EFT[k])
+                        col.append(self.mesh.elements[elm].EFT[j])
+                        data.append(self.mesh.elements[elm].K[j][k])
+            for MPC in range(len(self.MPCs)):
+                row.append(self.mesh.nDOFs+MPC)
+                col.append(self.MPCs[MPC][0])
+                data.append(1.)
+                row.append(self.mesh.nDOFs+MPC)
+                col.append(self.MPCs[MPC][1])
+                data.append(-1.)
+                row.append(self.MPCs[MPC][0])
+                col.append(self.mesh.nDOFs+MPC)
+                data.append(1.)
+                row.append(self.MPCs[MPC][1])
+                col.append(self.mesh.nDOFs+MPC)
+                data.append(-1.)
+            self.K_mpc = sp.coo_matrix((np.array(data),(np.array(row),np.array(col))), \
+                                        shape=(self.mesh.nDOFs+len(self.MPCs),self.mesh.nDOFs+len(self.MPCs)))
+            self.K_mpc = self.K_mpc.tocsc()
 
 
 
 
 
 class Static(Solution):
-	'''
+    '''
 Static solver. Solves for displacements
 given the stiffness matrix, K, and the
 stiffness matrix modified for loads and
 constraints, K_11 and K_12, as well as 
 the force vector F.
 '''
-	def __init__(self,name,mesh):
-		self.type = 'Static'
-		super(Static,self).__init__(name,mesh)
+    def __init__(self,name,mesh):
+        self.type = 'Static'
+        super(Static,self).__init__(name,mesh)
 
 
-	def assembleLoadVector(self):
-		'''
-	Assemble the load vector from loads defined in
-	the input file.
-	'''
-		self.F = np.zeros(self.mesh.nDOFs + len(self.MPCs))
-		for j in self.loads:
-			if self.loads[j].type == 'Gravity':
-				self.loads[j].calcDegreeOfFreedomForces(self.mesh.nDOFs,self.mesh.NFMT,self.mesh.elements)
-			elif self.loads[j].type == 'ForceDistributed':
-				self.loads[j].calcDegreeOfFreedomForces(self.mesh.nDOFs,self.mesh.NFMT,self.mesh.elements,self.fixedDOFs,self.MPCs)
-			elif self.loads[j].type == 'Torque':
-				self.loads[j].calcDegreeOfFreedomForces(self.mesh.nDOFs,self.mesh.NFMT,self.mesh.nodes)
-			else:
-				self.loads[j].calcDegreeOfFreedomForces(self.mesh.nDOFs,self.mesh.NFMT)
-			for k in range(self.mesh.nDOFs):
-				self.F[k] += float(np.asarray(self.loads[j].F[k]).reshape(-1)[0])
+    def assembleLoadVector(self):
+        '''
+    Assemble the load vector from loads defined in
+    the input file.
+    '''
+        self.F = np.zeros((self.mesh.nDOFs+len(self.MPCs),1))
+        for j in self.loads:
+            if self.loads[j].type == 'Gravity':
+                self.loads[j].calcDegreeOfFreedomForces(self.mesh.nDOFs,self.mesh.NFMT,self.mesh.elements)
+            elif self.loads[j].type == 'ForceDistributed':
+                self.loads[j].calcDegreeOfFreedomForces(self.mesh.nDOFs,self.mesh.NFMT,self.mesh.elements,self.fixedDOFs,self.MPCs)
+            elif self.loads[j].type == 'Torque':
+                self.loads[j].calcDegreeOfFreedomForces(self.mesh.nDOFs,self.mesh.NFMT,self.mesh.nodes)
+            elif self.loads[j].type in ('Force', 'ForceConcentrated', 'ForceDynamic', 'Acceleration'):
+                self.loads[j].calcDegreeOfFreedomForces(self.mesh.nDOFs,self.mesh.NFMT,self.mesh.nodes)
+            else:
+                self.loads[j].calcDegreeOfFreedomForces(self.mesh.nDOFs,self.mesh.NFMT)
+            for k in range(self.mesh.nDOFs):
+                self.F[k] += self.loads[j].F[k]
 
 
-	def calcDisplacements(self):
-		'''
-	Calculate displacements for FE-model
-	using the scipy sparsity matrix solver.
-	
-		K u  =  F
+    def calcDisplacements(self):
+        '''
+    Calculate displacements for FE-model
+    using the scipy sparsity matrix solver.
+    
+        K u  =  F
 
-	[ K_11  K_12 ] [ u_1 ] = [ F_1 ]
-	[ K_21  K_22 ] [ u_2 ]   [ F_2 ]
+    [ K_11  K_12 ] [ u_1 ] = [ F_1 ]
+    [ K_21  K_22 ] [ u_2 ]   [ F_2 ]
 
-	[ K_11   0   ] [ u_1 ] = [ F_1 - K_12 u_2 ]
-	[  0     I   ] [ u_2 ]   [ 		 u_2	  ]
+    [ K_11   0   ] [ u_1 ] = [ F_1 - K_12 u_2 ]
+    [  0     I   ] [ u_2 ]   [ 		 u_2	  ]
 
-	self.u			- Global displacement vector.
-	u_2				- Displacement vector of known
-					  displacements as found in
-					  self.fixedDOFs.
-	u_1				- Displacement vector of unknown
-					  displacements.
-	self.F			- Global load vector.
-	F_1				- Load vector of known external
-					  forces applied.
-	F_2				- Load vector of reaction forces
-					  on fixed boundary points found
-					  in self.fixedDOFs. Not used in
-					  calculation.
-	self.mesh.K		- Global stiffness matrix.
-	self.K_11		- Part of global stiffness matrix
-					  rearranged to exclude fixed
-					  boundary DOFs.
-	self.K_12		- Part of rearranged global
-					  stiffness matrix.
-	'''
-		u_2 = []
-		for DOF in sorted(self.fixedDOFs.keys()):
-			u_2.append(self.fixedDOFs[DOF])
-		u_2 = np.array(u_2)
+    self.u			- Global displacement vector.
+    u_2				- Displacement vector of known
+                      displacements as found in
+                      self.fixedDOFs.
+    u_1				- Displacement vector of unknown
+                      displacements.
+    self.F			- Global load vector.
+    F_1				- Load vector of known external
+                      forces applied.
+    F_2				- Load vector of reaction forces
+                      on fixed boundary points found
+                      in self.fixedDOFs. Not used in
+                      calculation.
+    self.mesh.K		- Global stiffness matrix.
+    self.K_11		- Part of global stiffness matrix
+                      rearranged to exclude fixed
+                      boundary DOFs.
+    self.K_12		- Part of rearranged global
+                      stiffness matrix.
+    '''
+        u_2 = []
+        for DOF in sorted(self.fixedDOFs.keys()):
+            u_2.append(self.fixedDOFs[DOF])
+        u_2 = np.array(u_2)
 
-		F_1 = []
-		for DOF in range(self.mesh.nDOFs+len(self.MPCs)):
-			if DOF not in self.fixedDOFs:
-				F_1.append(float(self.F[DOF]))
-		F_1 = np.array(F_1)
+        F_1 = []
+        for DOF in range(self.mesh.nDOFs+len(self.MPCs)):
+            if DOF not in self.fixedDOFs:
+                F_1.append(self.F[DOF][0])
+        F_1 = np.array(F_1)
 
-		if self.K_12 is not None and len(u_2) > 0:
-			rhs = F_1 - self.K_12.dot(u_2)
-		else:
-			rhs = F_1
-		from linear_solve import sparse_direct_solve
-		u_1, backend = sparse_direct_solve(self.K_11, rhs)
-		if backend == 'pypardiso':
-			print('\tLinear solve: Intel MKL PARDISO (pypardiso)')
-		else:
-			print('\tLinear solve: SciPy SuperLU (fallback)')
+        if hasattr(self,'K_mpc'):
+#			u_1 = mkl.sparse_qr_solve_mkl(self.K_11,F_1-mkl.dot_product_mkl(self.K_12,u_2))
+            u_1 = sp.linalg.spsolve(self.K_11,F_1-self.K_12.dot(u_2))
+        else:
+#			u_1 = mkl.sparse_qr_solve_mkl(self.K_11,F_1-mkl.dot_product_mkl(self.K_12,u_2))
+            u_1 = sp.linalg.spsolve(self.K_11,F_1-self.K_12.dot(u_2))
 
-		self.u = []
-		count_1 = 0
-		count_2 = 0
-		for DOF in range(self.mesh.nDOFs):
-			if DOF in self.fixedDOFs:
-				self.u.append(u_2[count_2])
-				count_2 += 1
-			else:
-				self.u.append(u_1[count_1])
-				count_1 += 1
-		self.u = np.array(self.u)
+        self.u = []
+        count_1 = 0
+        count_2 = 0
+        for DOF in range(self.mesh.nDOFs):
+            if DOF in self.fixedDOFs:
+                self.u.append(u_2[count_2])
+                count_2 += 1
+            else:
+                self.u.append(u_1[count_1])
+                count_1 += 1
+        self.u = np.array(self.u)
 
-		for node in self.mesh.nodes:
-			if self.name not in self.mesh.nodes[node].solutions:
-				self.mesh.nodes[node].solutions[self.name] = {}
-			self.mesh.nodes[node].solutions[self.name]['displacement'] = [0., 0., 0., 0., 0., 0., 0.]
-			m = 0
-			for nfs in range(len(self.mesh.nodes[node].NFS)):
-				if self.mesh.nodes[node].NFS[nfs] == 1:
-					self.mesh.nodes[node].solutions[self.name]['displacement'][nfs] = self.u[self.mesh.NFMT[node]+m]
-					m += 1
-				else:
-					self.mesh.nodes[node].solutions[self.name]['displacement'][nfs] = 0.0
+        for node in self.mesh.nodes:
+            if self.name not in self.mesh.nodes[node].solutions:
+                self.mesh.nodes[node].solutions[self.name] = {}
+            self.mesh.nodes[node].solutions[self.name]['displacement'] = [0., 0., 0., 0., 0., 0., 0.]
+            m = 0
+            for nfs in range(len(self.mesh.nodes[node].NFS)):
+                if self.mesh.nodes[node].NFS[nfs] == 1:
+                    self.mesh.nodes[node].solutions[self.name]['displacement'][nfs] = self.u[self.mesh.NFMT[node]+m]
+                    m += 1
+                else:
+                    self.mesh.nodes[node].solutions[self.name]['displacement'][nfs] = 0.0
 
-			self.mesh.nodes[node].solutions[self.name]['displacement'][6] = \
-				sqrt(self.mesh.nodes[node].solutions[self.name]['displacement'][0]**2 + \
-					 self.mesh.nodes[node].solutions[self.name]['displacement'][1]**2 + \
-					 self.mesh.nodes[node].solutions[self.name]['displacement'][2]**2)
+            self.mesh.nodes[node].solutions[self.name]['displacement'][6] = \
+                sqrt(self.mesh.nodes[node].solutions[self.name]['displacement'][0]**2 + \
+                     self.mesh.nodes[node].solutions[self.name]['displacement'][1]**2 + \
+                     self.mesh.nodes[node].solutions[self.name]['displacement'][2]**2)
 
 
-	def calcNodeForces(self):
-		'''
-	Calculate node forces for FE-model.
-	'''
-		self.F = np.asarray(self.mesh.K.dot(self.u), dtype=float).reshape(-1)
-		for j in self.loads:
-			if self.loads[j].type == 'ForceDistributed':
-				self.F -= self.loads[j].F
+    def calcNodeForces(self):
+        '''
+    Calculate node forces for FE-model.
+    '''
+        self.F = self.mesh.K.dot(self.u)
+        self.F = np.reshape(self.F,(len(self.F),1))
+        for j in self.loads:
+            if self.loads[j].type == 'ForceDistributed':
+                self.F -= self.loads[j].F
 
-		self.reactionForces = {}
-		for BC in self.boundaries:
-			for node in self.boundaries[BC].nodeset:
-				if node not in self.reactionForces:
-					self.reactionForces[node] = []
+        self.reactionForces = {}
+        for BC in self.boundaries:
+            for node in self.boundaries[BC].nodeset:
+                if node not in self.reactionForces:
+                    self.reactionForces[node] = []
 
-		for node in self.mesh.nodes:
-			if 'nodeforce' in self.mesh.nodes[node].solutions[self.name]:
-				pass
-			elif node in self.reactionForces:
-				self.mesh.nodes[node].solutions[self.name]['nodeforce'] = [0., 0., 0., 0., 0., 0., 0.]
-				m = 0
-				for nfs in range(6):
-					if self.mesh.nodes[node].NFS[nfs] == 1:
-						self.mesh.nodes[node].solutions[self.name]['nodeforce'][nfs] = float(
-							self.F[self.mesh.NFMT[node] + m])
-						m += 1
-				self.mesh.nodes[node].solutions[self.name]['nodeforce'][6] = \
-							sqrt(self.mesh.nodes[node].solutions[self.name]['nodeforce'][0]**2 + \
-								 self.mesh.nodes[node].solutions[self.name]['nodeforce'][1]**2 + \
-								 self.mesh.nodes[node].solutions[self.name]['nodeforce'][2]**2)
-				self.reactionForces[node] = self.mesh.nodes[node].solutions[self.name]['nodeforce']
-			elif 'nodeforce' in self.results:
-				if node in self._nodes_for_result('nodeforce'):
-						self.mesh.nodes[node].solutions[self.name]['nodeforce'] = [0., 0., 0., 0., 0., 0., 0.]
-						m = 0
-						for nfs in range(6):
-							if self.mesh.nodes[node].NFS[nfs] == 1:
-								self.mesh.nodes[node].solutions[self.name]['nodeforce'][nfs] = float(self.F[self.mesh.NFMT[node]+m])
-								m += 1
-						self.mesh.nodes[node].solutions[self.name]['nodeforce'][6] = \
-									sqrt(self.mesh.nodes[node].solutions[self.name]['nodeforce'][0]**2 + \
-										 self.mesh.nodes[node].solutions[self.name]['nodeforce'][1]**2 + \
-										 self.mesh.nodes[node].solutions[self.name]['nodeforce'][2]**2)
-			else:
-				pass
-
-
-	def calcElementForces(self):
-		'''
-	Calculate element forces for FE-model.
-	'''
-		if 'elementforce' in self.results:
-			print('\tCalculating element forces...')
-			for element in self._elements_for_result('elementforce'):
-					if self.mesh.elements[element].type in ['ROD2N2D', 'ROD2N', 'BEAM2N2D', 'BEAM2N']:
-						if self.name not in self.mesh.elements[element].solutions:
-							self.mesh.elements[element].solutions[self.name] = {}
-						u = []
-						for node in range(len(self.mesh.elements[element].nodes)):
-							dof = 0
-							for nfs in self.mesh.elements[element].nodes[node].NFS:
-								if nfs == 1:
-									u.append(self.u[self.mesh.NFMT[self.mesh.elements[element].nodes[node].number]+dof])
-									dof += 1
-						self.mesh.elements[element].calcForces(u,self.name)
-					else:
-						pass
+        for node in self.mesh.nodes:
+            if 'nodeforce' in self.mesh.nodes[node].solutions[self.name]:
+                pass
+            elif node in self.reactionForces:
+                self.mesh.nodes[node].solutions[self.name]['nodeforce'] = [0., 0., 0., 0., 0., 0., 0.]
+                m = 0
+                for nfs in range(6):
+                    if self.mesh.nodes[node].NFS[nfs] == 1:
+                        self.mesh.nodes[node].solutions[self.name]['nodeforce'][nfs] = float(self.F[self.mesh.NFMT[node]+m][0])
+                        m += 1
+                self.mesh.nodes[node].solutions[self.name]['nodeforce'][6] = \
+                            sqrt(self.mesh.nodes[node].solutions[self.name]['nodeforce'][0]**2 + \
+                                 self.mesh.nodes[node].solutions[self.name]['nodeforce'][1]**2 + \
+                                 self.mesh.nodes[node].solutions[self.name]['nodeforce'][2]**2)
+                self.reactionForces[node] = self.mesh.nodes[node].solutions[self.name]['nodeforce']
+            elif 'nodeforce' in self.results:
+                for pltxt in self.results['nodeforce']:
+                    if node in self.nodesets[self.results['nodeforce'][pltxt]]:
+                        self.mesh.nodes[node].solutions[self.name]['nodeforce'] = [0., 0., 0., 0., 0., 0., 0.]
+                        m = 0
+                        for nfs in range(6):
+                            if self.mesh.nodes[node].NFS[nfs] == 1:
+                                self.mesh.nodes[node].solutions[self.name]['nodeforce'][nfs] = float(self.F[self.mesh.NFMT[node]+m][0])
+                                m += 1
+                        self.mesh.nodes[node].solutions[self.name]['nodeforce'][6] = \
+                                    sqrt(self.mesh.nodes[node].solutions[self.name]['nodeforce'][0]**2 + \
+                                         self.mesh.nodes[node].solutions[self.name]['nodeforce'][1]**2 + \
+                                         self.mesh.nodes[node].solutions[self.name]['nodeforce'][2]**2)
+            else:
+                pass
 
 
-	def calcElementStrains(self):
-		'''
-	Calculate element stresses/strains for 
-	elements as requested in input file.
-	'''
-		strain = False
-		stress = False
-		if 'strain' in self.results:
-			strain = True
-		if 'stress' in self.results:
-			stress = True
-		if stress or strain:
-			print('\tCalculating element stresses/strains...')
-			from parallel_assembly import parallel_element_stress_strain
-			parallel_element_stress_strain(self)
+    def calcElementForces(self):
+        '''
+    Calculate element forces for FE-model.
+    '''
+        if 'elementforce' in self.results:
+            print('\tCalculating element forces...')
+            for pltxt in self.results['elementforce']:
+                for element in self.elementsets[self.results['elementforce'][pltxt]]:
+                    if self.mesh.elements[element].type in ['ROD2N2D', 'ROD2N', 'BEAM2N2D', 'BEAM2N']:
+                        if self.name not in self.mesh.elements[element].solutions:
+                            self.mesh.elements[element].solutions[self.name] = {}
+                        u = []
+                        for node in range(len(self.mesh.elements[element].nodes)):
+                            dof = 0
+                            for nfs in self.mesh.elements[element].nodes[node].NFS:
+                                if nfs == 1:
+                                    u.append(self.u[self.mesh.NFMT[self.mesh.elements[element].nodes[node].number]+dof])
+                                    dof += 1
+                        self.mesh.elements[element].calcForces(u,self.name)
+                    else:
+                        pass
 
 
-	def writeResults(self,filename):
-		'''
-	Writes results summary to file in ascii format
-	and deletes all results not to be saved in binary 
-	format; binary results are stored in ``*.out`` (msgpack) for the viewer.
-	'''
-		if os.path.exists(filename+'.res'):
-			fobj = open(filename+'.res', 'a')
-			fobj.write('\n\n\n    |------^------^------^------^------^------^------|\n')
-			fobj.write('\t\t\tSOLUTION: '+self.name+' (Static)\n')
-			fobj.write('    |------^------^------^------^------^------^------|\n\n')
-			max_disp = 0.0
-			max_disp_node = 0
-			for node in self.mesh.nodes:
-				if self.name in self.mesh.nodes[node].solutions:
-					if 'displacement' in self.mesh.nodes[node].solutions[self.name]:
-						if self.mesh.nodes[node].solutions[self.name]['displacement'][6] > max_disp:
-							max_disp = self.mesh.nodes[node].solutions[self.name]['displacement'][6]
-							max_disp_node = self.mesh.nodes[node].number
-			fobj.write('\n\n\t\t\t MAXIMUM DISPLACEMENT (node '+str(max_disp_node)+'):\n\t\t\t\t%6.3E\n\n' % (max_disp))
-			max_stress = 0.0
-			max_stress_elm = 0
-			if 'stress' in self.results:
-				for element in self.mesh.elements:
-					if self.name in self.mesh.elements[element].solutions:
-						if ('stress' in self.mesh.elements[element].solutions[self.name]):
-							for node in range(len(self.mesh.elements[element].solutions[self.name]['stress']['nodal'])):
-								if self.mesh.elements[element].solutions[self.name]['stress']['nodal'][node+1]['VonMises'] > max_stress:
-									max_stress = self.mesh.elements[element].solutions[self.name]['stress']['nodal'][node+1]['VonMises']
-									max_stress_elm = self.mesh.elements[element].number
-				fobj.write('\t\t MAXIMUM VONMISES STRESS (element '+str(max_stress_elm)+'):\n\t\t\t\t%6.3E\n\n' % (max_stress))
+    def calcElementStrains(self):
+        '''
+    Calculate element stresses/strains for 
+    elements as requested in input file.
+    '''
+        strain = False
+        stress = False
+        if 'strain' in self.results:
+            strain = True
+        if 'stress' in self.results:
+            stress = True
+        if stress or strain:
+            print('\tCalculating element stresses/strains...')
 
-			line11 = '  |-------------------------------------------------------------|'
-			line12 = '  |---------^------------^------------^------------^------------|'
-			line21 = '  |---------------------------------------------------------------------------------------------------|'
-			line22 = '  |--------^------------^------------^------------^------------^------------^------------^------------|'
-			line31 = '  |--------------------------------------------------------------------------------------|'
-			line32 = '  |--------^------------^------------^------------^------------^------------^------------|'
-			line41 = '  |-------------------------------------------------------------------------------------------------------------------------------------------------------|'
-			line42 = '  |--------^------------^------------^------------^------------^------------^------------^------------^------------^------------^------------^------------|'
-			template1 = '  |{0:9}|{1:12}|{2:12}|{3:12}|{4:12}|'
-			template2 = '  |{0:8}|{1:12}|{2:12}|{3:12}|{4:12}|{5:12}|{6:12}|{7:12}|'
-			template3 = '  |{0:8}|{1:12}|{2:12}|{3:12}|{4:12}|{5:12}|{6:12}|'
-			template4 = '  |{0:8}|{1:12}|{2:12}|{3:12}|{4:12}|{5:12}|{6:12}|{7:12}|{8:12}|{9:12}|{10:12}|{11:12}|'
+        if strain:
+            for pltxt in self.results['strain']:
+                for element in self.elementsets[self.results['strain'][pltxt]]:
+                    if self.name not in self.mesh.elements[element].solutions:
+                        self.mesh.elements[element].solutions[self.name] = {}
+                    u = []
+                    for node in range(len(self.mesh.elements[element].nodes)):
+                        dof = 0
+                        for nfs in self.mesh.elements[element].nodes[node].NFS:
+                            if nfs == 1:
+                                u.append(self.u[self.mesh.NFMT[self.mesh.elements[element].nodes[node].number]+dof])
+                                dof += 1
+                    self.mesh.elements[element].calcStrain(u,strain,stress,self.name)
+                    enrichElementFieldResults(self.mesh.elements[element], self.name)
+        if stress:
+            for pltxt in self.results['stress']:
+                for element in self.elementsets[self.results['stress'][pltxt]]:
+                    if self.name not in self.mesh.elements[element].solutions:
+                        self.mesh.elements[element].solutions[self.name] = {}
+                    if 'stress' in self.mesh.elements[element].solutions[self.name]:
+                        pass
+                    else:
+                        u = []
+                        for node in range(len(self.mesh.elements[element].nodes)):
+                            dof = 0
+                            for nfs in self.mesh.elements[element].nodes[node].NFS:
+                                if nfs == 1:
+                                    u.append(self.u[self.mesh.NFMT[self.mesh.elements[element].nodes[node].number]+dof])
+                                    dof += 1
+                        self.mesh.elements[element].calcStrain(u,strain,stress,self.name)
+                        enrichElementFieldResults(self.mesh.elements[element], self.name)
 
-			header = ('  NODE', '     X', '     Y', '     Z', '     RX', '     RY', '     RZ')
-			fobj.write('\n\n\t\tREACTION FORCES:\n')
-			fobj.write(line31+'\n')
-			fobj.write(template3.format(*header)+'\n')
-			fobj.write(line32+'\n')
-			xyz_sum = [0., 0., 0., 0., 0., 0.]
-			sumForce = ['  SUM ']
-			count = 1
-			for node in sorted(self.reactionForces):
-				nodeRes  = ['  %04d' % node]
-				for xyz in range(6):
-					nodeRes.append(' %6.3E' % (self.reactionForces[node][xyz]))
-					xyz_sum[xyz] += self.reactionForces[node][xyz]
-				if count < 8:
-					fobj.write(template3.format(*nodeRes)+'\n')
-					count += 1
-				elif count == 8:
-					fobj.write('  |   ...  |    ....    |    ....    |    ....    |    ....    |    ....    |    ....    |\n')
-					count += 1
-				else:
-					pass
-			fobj.write(line32+'\n')
-			for xyz in range(6):
-				sumForce.append(' %6.3E' % (xyz_sum[xyz]))
-			fobj.write(template3.format(*sumForce)+'\n')
-			fobj.write(line32+'\n')
-			
+        if strain:
+            print('\t...average element strains...')
+            for element in self.mesh.elements:
+                if self.name in self.mesh.elements[element].solutions:
+                    if ('strain' in self.mesh.elements[element].solutions[self.name]):
+                        for elm_node in range(len(self.mesh.elements[element].nodes)):
+                            node_number = self.mesh.elements[element].nodes[elm_node].number
+                            nodal = self.mesh.elements[element].solutions[self.name]['strain']['nodal'][elm_node+1]
+                            keys = scalarKeys(nodal)
+                            if 'avg_strain' not in self.mesh.nodes[node_number].solutions[self.name]:
+                                avg = {k: 0. for k in keys}
+                                avg['elm_count'] = 0
+                                self.mesh.nodes[node_number].solutions[self.name]['avg_strain'] = avg
+                            avg = self.mesh.nodes[node_number].solutions[self.name]['avg_strain']
+                            for k in keys:
+                                if k not in avg:
+                                    avg[k] = 0.
+                                avg[k] += nodal[k]
+                            avg['elm_count'] += 1
+            for node in self.mesh.nodes:
+                if 'avg_strain' in self.mesh.nodes[node].solutions[self.name]:
+                    avg = self.mesh.nodes[node].solutions[self.name]['avg_strain']
+                    count = avg['elm_count']
+                    if count != 1:
+                        for k in list(avg.keys()):
+                            if k != 'elm_count':
+                                avg[k] /= count
+                    del avg['elm_count']
 
-			for res in self.results:
-				if res == 'displacement' and ('text' in self.results['displacement']):
-					header = ('  NODE', '  MAGN', '     X', '     Y', '     Z', '     RX', '     RY', '     RZ')
-					fobj.write('\n\n\t\tNODE DISPLACEMENTS:\n')
-					fobj.write(line21+'\n')
-					fobj.write(template2.format(*header)+'\n')
-					fobj.write(line22+'\n')
-					for node in self._nodes_for_result('displacement'):
-						nodeRes = ['  %04d' % (node)]
-						nodeRes.append(' %6.3E' % (self.mesh.nodes[node].solutions[self.name]['displacement'][6]))
-						for xyz in range(6):
-							nodeRes.append(' %6.3E' % (self.mesh.nodes[node].solutions[self.name]['displacement'][xyz]))
-						fobj.write(template2.format(*nodeRes)+'\n')
-					fobj.write(line22+'\n')
+        if stress:
+            print('\t...average element stresses...')
+            for element in self.mesh.elements:
+                if self.name in self.mesh.elements[element].solutions:
+                    if ('stress' in self.mesh.elements[element].solutions[self.name]):
+                        for elm_node in range(len(self.mesh.elements[element].nodes)):
+                            node_number = self.mesh.elements[element].nodes[elm_node].number
+                            nodal = self.mesh.elements[element].solutions[self.name]['stress']['nodal'][elm_node+1]
+                            keys = scalarKeys(nodal)
+                            if 'avg_stress' not in self.mesh.nodes[node_number].solutions[self.name]:
+                                avg = {k: 0. for k in keys}
+                                avg['elm_count'] = 0
+                                self.mesh.nodes[node_number].solutions[self.name]['avg_stress'] = avg
+                            avg = self.mesh.nodes[node_number].solutions[self.name]['avg_stress']
+                            for k in keys:
+                                if k not in avg:
+                                    avg[k] = 0.
+                                avg[k] += nodal[k]
+                            avg['elm_count'] += 1
+            for node in self.mesh.nodes:
+                if 'avg_stress' in self.mesh.nodes[node].solutions[self.name]:
+                    avg = self.mesh.nodes[node].solutions[self.name]['avg_stress']
+                    count = avg['elm_count']
+                    if count != 1:
+                        for k in list(avg.keys()):
+                            if k != 'elm_count':
+                                avg[k] /= count
+                    del avg['elm_count']
 
-				elif res == 'nodeforce' and ('text' in self.results['nodeforce']):
-					header = ('  NODE', '  MAGN', '     X', '     Y', '     Z', '     RX', '     RY', '     RZ')
-					fobj.write('\n\n\t\tNODE FORCES:\n')
-					fobj.write(line21+'\n')
-					fobj.write(template2.format(*header)+'\n')
-					fobj.write(line22+'\n')
-					for node in self._nodes_for_result('nodeforce'):
-						nodeRes = ['  %04d' % (node)]
-						nodeRes.append(' %6.3E' % (self.mesh.nodes[node].solutions[self.name]['nodeforce'][6]))
-						for xyz in range(6):
-							nodeRes.append(' %6.3E' % (self.mesh.nodes[node].solutions[self.name]['nodeforce'][xyz]))
-						fobj.write(template2.format(*nodeRes)+'\n')
-						if ('plot' in self.results['nodeforce']) and \
-							(node in self._nodes_plot_set('nodeforce')):
-							pass
-						else:
-							del self.mesh.nodes[node].solutions[self.name]['nodeforce']
-					fobj.write(line22+'\n')
 
-				elif res == 'elementforce' and ('text' in self.results['elementforce']):
-					header = (' ELEMENT', '   FX   ', '   FY1', '   FZ1', '   MX1', '    MY1', '    MZ1', '    FY2', '   FZ2', '   MX2', '    MY2', '    MZ2')
-					fobj.write('\n\n\t\tELEMENT FORCES:\n')
-					fobj.write(line41+'\n')
-					fobj.write(template4.format(*header)+'\n')
-					fobj.write(line42+'\n')
-					for element in self._elements_for_result('elementforce'):
-						if self.mesh.elements[element].type in ['ROD2N2D', 'ROD2N', 'BEAM2N2D', 'BEAM2N']:
-							elmRes = ['  %04d' % (element)]
-							for i in range(11):
-								elmRes.append(' %6.3E' % (self.mesh.elements[element].solutions[self.name]['elementforce'][i]))
-							fobj.write(template4.format(*elmRes)+'\n')
-						else:
-							elmRes = ['  %04d' % (element)]
-							for i in range(11):
-								elmRes.append('    N/A     ')
-							fobj.write(template4.format(*elmRes)+'\n')
-						if ('plot' in self.results['elementforce']) and \
-							(element in self._elements_plot_set('elementforce')):
-							pass
-						else:
-							if 'elementforce' in self.mesh.elements[element].solutions[self.name]:
-								del self.mesh.elements[element].solutions[self.name]['elementforce']
-					fobj.write(line41+'\n')
+    def writeElementFieldText(self, fobj, field, title):
+        '''
+    Write ELEMENT STRESSES / STRAINS tables to .res, grouped by
+    element family so beam / 2D / 3D columns match the plot fields.
+        '''
+        if field not in self.results or 'text' not in self.results[field]:
+            return
 
-				elif res == 'strain' and ('text' in self.results['strain']):
-					header = (' ELEMENT', '  VONMISES', '  MAXPRIN.', '  MAXSHEAR', '  MINPRIN.')
-					fobj.write('\n\n\t\tELEMENT STRAINS:\n')
-					fobj.write(line11+'\n')
-					fobj.write(template1.format(*header)+'\n')
-					fobj.write(line12+'\n')
-					for element in self._elements_for_result('strain'):
-						if self.mesh.elements[element].type in ['BEAM2N2D', 'BEAM2N']:
-							elmRes = ['  %04d' % (element)]
-							elmRes.append('    N/A     ')
-							elmRes.append('    N/A     ')
-							elmRes.append('    N/A     ')
-							elmRes.append('    N/A     ')
-							fobj.write(template1.format(*elmRes)+'\n')
-						else:
-							elmRes = ['  %04d' % (element)]
-							VonMises = 0.0
-							for node in range(len(self.mesh.elements[element].solutions[self.name]['strain']['nodal'])):
-								if self.mesh.elements[element].solutions[self.name]['strain']['nodal'][node+1]['VonMises'] > VonMises:
-									VonMises = self.mesh.elements[element].solutions[self.name]['strain']['nodal'][node+1]['VonMises']
-							MaxPrincipal = self.mesh.elements[element].solutions[self.name]['strain']['nodal'][1]['MaxPrinc']
-							for node in range(len(self.mesh.elements[element].solutions[self.name]['strain']['nodal'])):
-								if self.mesh.elements[element].solutions[self.name]['strain']['nodal'][node+1]['MaxPrinc'] > MaxPrincipal:
-									MaxPrincipal = self.mesh.elements[element].solutions[self.name]['strain']['nodal'][node+1]['MaxPrinc']
-							MinPrincipal = self.mesh.elements[element].solutions[self.name]['strain']['nodal'][1]['MinPrinc']
-							for node in range(len(self.mesh.elements[element].solutions[self.name]['strain']['nodal'])):
-								if self.mesh.elements[element].solutions[self.name]['strain']['nodal'][node+1]['MinPrinc'] < MinPrincipal:
-									MinPrincipal = self.mesh.elements[element].solutions[self.name]['strain']['nodal'][node+1]['MinPrinc']
-							MaxShear = self.mesh.elements[element].solutions[self.name]['strain']['nodal'][1]['MaxShear']
-							for node in range(len(self.mesh.elements[element].solutions[self.name]['strain']['nodal'])):
-								if self.mesh.elements[element].solutions[self.name]['strain']['nodal'][node+1]['MaxShear'] > MaxShear:
-									MaxShear = self.mesh.elements[element].solutions[self.name]['strain']['nodal'][node+1]['MaxShear']
-							elmRes.append(' %6.3E' % (VonMises))
-							elmRes.append(' %6.3E' % (MaxPrincipal))
-							elmRes.append(' %6.3E' % (MaxShear))
-							elmRes.append(' %6.3E' % (MinPrincipal))
-							fobj.write(template1.format(*elmRes)+'\n')
-						if ('plot' in self.results['strain']) and \
-							(element in self._elements_plot_set('strain')):
-							pass
-						else:
-							if 'strain' in self.mesh.elements[element].solutions[self.name]:
-								del self.mesh.elements[element].solutions[self.name]['strain']
-					fobj.write(line12+'\n')
+        # Group element IDs by their column schema
+        groups = {}  # tuple(keys) -> [element_ids]
+        for element in self.elementsets[self.results[field]['text']]:
+            elm = self.mesh.elements[element]
+            keys = tuple(fieldKeysForElementType(elm.type, field))
+            groups.setdefault(keys, []).append(element)
 
-				elif res == 'stress' and ('text' in self.results['stress']):
-					header = (' ELEMENT', '  VONMISES', '  MAXPRIN.', '  MAXSHEAR', '  MINPRIN.')
-					fobj.write('\n\n\t\tELEMENT STRESSES:\n')
-					fobj.write(line11+'\n')
-					fobj.write(template1.format(*header)+'\n')
-					fobj.write(line12+'\n')
-					for element in self._elements_for_result('stress'):
-						if self.mesh.elements[element].type in ['BEAM2N2D', 'BEAM2N']:
-							elmRes = ['  %04d' % (element)]
-							elmRes.append('    N/A     ')
-							elmRes.append('    N/A     ')
-							elmRes.append('    N/A     ')
-							elmRes.append('    N/A     ')
-							fobj.write(template1.format(*elmRes)+'\n')
-						else:
-							elmRes = ['  %04d' % (element)]
-							VonMises = 0.0
-							for node in range(len(self.mesh.elements[element].solutions[self.name]['stress']['nodal'])):
-								if self.mesh.elements[element].solutions[self.name]['stress']['nodal'][node+1]['VonMises'] > VonMises:
-									VonMises = self.mesh.elements[element].solutions[self.name]['stress']['nodal'][node+1]['VonMises']
-							MaxPrincipal = self.mesh.elements[element].solutions[self.name]['stress']['nodal'][1]['MaxPrinc']
-							for node in range(len(self.mesh.elements[element].solutions[self.name]['stress']['nodal'])):
-								if self.mesh.elements[element].solutions[self.name]['stress']['nodal'][node+1]['MaxPrinc'] > MaxPrincipal:
-									MaxPrincipal = self.mesh.elements[element].solutions[self.name]['stress']['nodal'][node+1]['MaxPrinc']
-							MinPrincipal = self.mesh.elements[element].solutions[self.name]['stress']['nodal'][1]['MinPrinc']
-							for node in range(len(self.mesh.elements[element].solutions[self.name]['stress']['nodal'])):
-								if self.mesh.elements[element].solutions[self.name]['stress']['nodal'][node+1]['MinPrinc'] < MinPrincipal:
-									MinPrincipal = self.mesh.elements[element].solutions[self.name]['stress']['nodal'][node+1]['MinPrinc']
-							MaxShear = self.mesh.elements[element].solutions[self.name]['stress']['nodal'][1]['MaxShear']
-							for node in range(len(self.mesh.elements[element].solutions[self.name]['stress']['nodal'])):
-								if self.mesh.elements[element].solutions[self.name]['stress']['nodal'][node+1]['MaxShear'] > MaxShear:
-									MaxShear = self.mesh.elements[element].solutions[self.name]['stress']['nodal'][node+1]['MaxShear']
-							elmRes.append(' %6.3E' % (VonMises))
-							elmRes.append(' %6.3E' % (MaxPrincipal))
-							elmRes.append(' %6.3E' % (MaxShear))
-							elmRes.append(' %6.3E' % (MinPrincipal))
-							fobj.write(template1.format(*elmRes)+'\n')
-						if ('plot' in self.results['stress']) and \
-							(element in self._elements_plot_set('stress')):
-							pass
-						else:
-							if 'stress' in self.mesh.elements[element].solutions[self.name]:
-								del self.mesh.elements[element].solutions[self.name]['stress']
-					fobj.write(line12+'\n')
+        # Stable order: 3D continuum, 2D continuum, beams, other
+        def group_rank(keys):
+            k0 = keys[0] if keys else ''
+            if 'S_zz' in keys:
+                return 0
+            if 'S_xx' in keys:
+                return 1
+            if 'Axial' in keys:
+                return 2
+            return 3
 
-				else:
-					pass
+        for keys in sorted(groups.keys(), key=group_rank):
+            elms = sorted(groups[keys])
+            n = len(keys)
+            # Build dynamic table frame: ELEMENT + n value columns
+            col_w = 12
+            elm_w = 9
+            parts = ['-' * elm_w] + ['-' * col_w for _ in range(n)]
+            content_w = elm_w + n * col_w + n  # fields + internal pipes
+            top = '  |' + '-' * content_w + '|'
+            mid = '  |' + '^'.join(parts) + '|'
+            fmt_parts = ['{' + str(i) + ':' + str(elm_w if i == 0 else col_w) + '}'
+                         for i in range(n + 1)]
+            template = '  |' + '|'.join(fmt_parts) + '|'
 
-			fobj.write('\n\n\n')
-			fobj.close()
+            header = [' ELEMENT'] + [
+                TEXT_HEADER_LABELS.get(k, k[:col_w].rjust(col_w)) for k in keys
+            ]
+            header = [header[0][:elm_w].ljust(elm_w)] + [
+                h[:col_w].rjust(col_w) for h in header[1:]
+            ]
 
-		else:
-			print('ERROR: problem writing to solution file '+filename+'.res')
+            subtitle = title
+            if 'S_zz' in keys:
+                subtitle = title + ' (3D continuum)'
+            elif 'S_xx' in keys:
+                subtitle = title + ' (2D continuum)'
+            elif 'Axial' in keys:
+                subtitle = title + ' (beam)'
+
+            fobj.write('\n\n\t\t' + subtitle + ':\n')
+            fobj.write(top + '\n')
+            fobj.write(template.format(*header) + '\n')
+            fobj.write(mid + '\n')
+
+            for element in elms:
+                elm = self.mesh.elements[element]
+                row = ['  %04d' % element]
+                if (self.name not in elm.solutions or
+                        field not in elm.solutions[self.name]):
+                    row.extend(['    N/A     ' for _ in keys])
+                else:
+                    nodal = elm.solutions[self.name][field]['nodal']
+                    extremes = extremeNodalFieldValues(nodal, keys)
+                    for k in keys:
+                        row.append(' %6.3E' % (extremes[k]))
+                # Pad cells to widths
+                row[0] = row[0][:elm_w].ljust(elm_w)
+                row[1:] = [c[:col_w].rjust(col_w) for c in row[1:]]
+                fobj.write(template.format(*row) + '\n')
+
+                # Preserve plot data; delete text-only results
+                if (('plot' in self.results[field]) and
+                        (element in self.elementsets[self.results[field]['plot']])):
+                    pass
+                else:
+                    if field in elm.solutions.get(self.name, {}):
+                        del elm.solutions[self.name][field]
+
+            fobj.write(mid + '\n')
+
+
+    def writeResults(self,filename):
+        '''
+    Writes results summary to file in ascii format
+    and deletes all results not to be saved in binary 
+    format using pickle for plotting in viewer.
+    '''
+        if os.path.exists(filename+'.res'):
+            fobj = open(filename+'.res', 'a')
+            fobj.write('\n\n\n    |------^------^------^------^------^------^------|\n')
+            fobj.write('\t\t\tSOLUTION: '+self.name+' (Static)\n')
+            fobj.write('    |------^------^------^------^------^------^------|\n\n')
+            max_disp = 0.0
+            max_disp_node = 0
+            for node in self.mesh.nodes:
+                if self.name in self.mesh.nodes[node].solutions:
+                    if 'displacement' in self.mesh.nodes[node].solutions[self.name]:
+                        if self.mesh.nodes[node].solutions[self.name]['displacement'][6] > max_disp:
+                            max_disp = self.mesh.nodes[node].solutions[self.name]['displacement'][6]
+                            max_disp_node = self.mesh.nodes[node].number
+            fobj.write('\n\n\t\t\t MAXIMUM DISPLACEMENT (node '+str(max_disp_node)+'):\n\t\t\t\t%6.3E\n\n' % (max_disp))
+            max_stress = 0.0
+            max_stress_elm = 0
+            if 'stress' in self.results:
+                for element in self.mesh.elements:
+                    if self.name in self.mesh.elements[element].solutions:
+                        if ('stress' in self.mesh.elements[element].solutions[self.name]):
+                            for node in range(len(self.mesh.elements[element].solutions[self.name]['stress']['nodal'])):
+                                if self.mesh.elements[element].solutions[self.name]['stress']['nodal'][node+1]['VonMises'] > max_stress:
+                                    max_stress = self.mesh.elements[element].solutions[self.name]['stress']['nodal'][node+1]['VonMises']
+                                    max_stress_elm = self.mesh.elements[element].number
+                fobj.write('\t\t MAXIMUM VONMISES STRESS (element '+str(max_stress_elm)+'):\n\t\t\t\t%6.3E\n\n' % (max_stress))
+
+            line11 = '  |-------------------------------------------------------------|'
+            line12 = '  |---------^------------^------------^------------^------------|'
+            line21 = '  |---------------------------------------------------------------------------------------------------|'
+            line22 = '  |--------^------------^------------^------------^------------^------------^------------^------------|'
+            line31 = '  |--------------------------------------------------------------------------------------|'
+            line32 = '  |--------^------------^------------^------------^------------^------------^------------|'
+            line41 = '  |-------------------------------------------------------------------------------------------------------------------------------------------------------|'
+            line42 = '  |--------^------------^------------^------------^------------^------------^------------^------------^------------^------------^------------^------------|'
+            template1 = '  |{0:9}|{1:12}|{2:12}|{3:12}|{4:12}|'
+            template2 = '  |{0:8}|{1:12}|{2:12}|{3:12}|{4:12}|{5:12}|{6:12}|{7:12}|'
+            template3 = '  |{0:8}|{1:12}|{2:12}|{3:12}|{4:12}|{5:12}|{6:12}|'
+            template4 = '  |{0:8}|{1:12}|{2:12}|{3:12}|{4:12}|{5:12}|{6:12}|{7:12}|{8:12}|{9:12}|{10:12}|{11:12}|'
+
+            header = ('  NODE', '     X', '     Y', '     Z', '     RX', '     RY', '     RZ')
+            fobj.write('\n\n\t\tREACTION FORCES:\n')
+            fobj.write(line31+'\n')
+            fobj.write(template3.format(*header)+'\n')
+            fobj.write(line32+'\n')
+            xyz_sum = [0., 0., 0., 0., 0., 0.]
+            sumForce = ['  SUM ']
+            count = 1
+            for node in sorted(self.reactionForces):
+                nodeRes  = ['  %04d' % node]
+                for xyz in range(6):
+                    nodeRes.append(' %6.3E' % (self.reactionForces[node][xyz]))
+                    xyz_sum[xyz] += self.reactionForces[node][xyz]
+                if count < 8:
+                    fobj.write(template3.format(*nodeRes)+'\n')
+                    count += 1
+                elif count == 8:
+                    fobj.write('  |   ...  |    ....    |    ....    |    ....    |    ....    |    ....    |    ....    |\n')
+                    count += 1
+                else:
+                    pass
+            fobj.write(line32+'\n')
+            for xyz in range(6):
+                sumForce.append(' %6.3E' % (xyz_sum[xyz]))
+            fobj.write(template3.format(*sumForce)+'\n')
+            fobj.write(line32+'\n')
+            
+
+            for res in self.results:
+                if res == 'displacement' and ('text' in self.results['displacement']):
+                    header = ('  NODE', '  MAGN', '     X', '     Y', '     Z', '     RX', '     RY', '     RZ')
+                    fobj.write('\n\n\t\tNODE DISPLACEMENTS:\n')
+                    fobj.write(line21+'\n')
+                    fobj.write(template2.format(*header)+'\n')
+                    fobj.write(line22+'\n')
+                    for node in self.nodesets[self.results[res]['text']]:
+                        nodeRes = ['  %04d' % (node)]
+                        nodeRes.append(' %6.3E' % (self.mesh.nodes[node].solutions[self.name]['displacement'][6]))
+                        for xyz in range(6):
+                            nodeRes.append(' %6.3E' % (self.mesh.nodes[node].solutions[self.name]['displacement'][xyz]))
+                        fobj.write(template2.format(*nodeRes)+'\n')
+                    fobj.write(line22+'\n')
+
+                elif res == 'nodeforce' and ('text' in self.results['nodeforce']):
+                    header = ('  NODE', '  MAGN', '     X', '     Y', '     Z', '     RX', '     RY', '     RZ')
+                    fobj.write('\n\n\t\tNODE FORCES:\n')
+                    fobj.write(line21+'\n')
+                    fobj.write(template2.format(*header)+'\n')
+                    fobj.write(line22+'\n')
+                    for node in self.nodesets[self.results[res]['text']]:
+                        nodeRes = ['  %04d' % (node)]
+                        nodeRes.append(' %6.3E' % (self.mesh.nodes[node].solutions[self.name]['nodeforce'][6]))
+                        for xyz in range(6):
+                            nodeRes.append(' %6.3E' % (self.mesh.nodes[node].solutions[self.name]['nodeforce'][xyz]))
+                        fobj.write(template2.format(*nodeRes)+'\n')
+                        if ('plot' in self.results['nodeforce']) and \
+                            (node in self.nodesets[self.results[res]['plot']]):
+                            pass
+                        else:
+                            del self.mesh.nodes[node].solutions[self.name]['nodeforce']
+                    fobj.write(line22+'\n')
+
+                elif res == 'elementforce' and ('text' in self.results['elementforce']):
+                    header = (' ELEMENT', '   FX   ', '   FY1', '   FZ1', '   MX1', '    MY1', '    MZ1', '    FY2', '   FZ2', '   MX2', '    MY2', '    MZ2')
+                    fobj.write('\n\n\t\tELEMENT FORCES:\n')
+                    fobj.write(line41+'\n')
+                    fobj.write(template4.format(*header)+'\n')
+                    fobj.write(line42+'\n')
+                    for element in self.elementsets[self.results[res]['text']]:
+                        if self.mesh.elements[element].type in ['ROD2N2D', 'ROD2N', 'BEAM2N2D', 'BEAM2N']:
+                            elmRes = ['  %04d' % (element)]
+                            for i in range(11):
+                                elmRes.append(' %6.3E' % (self.mesh.elements[element].solutions[self.name]['elementforce'][i]))
+                            fobj.write(template4.format(*elmRes)+'\n')
+                        else:
+                            elmRes = ['  %04d' % (element)]
+                            for i in range(11):
+                                elmRes.append('    N/A     ')
+                            fobj.write(template4.format(*elmRes)+'\n')
+                        if ('plot' in self.results['elementforce']) and \
+                            (element in self.elementsets[self.results[res]['plot']]):
+                            pass
+                        else:
+                            # Keep forces if stress/strain solids need them for plotting
+                            keep = False
+                            for fld in ('stress', 'strain'):
+                                if fld in self.results and 'plot' in self.results[fld]:
+                                    if element in self.elementsets[self.results[fld]['plot']]:
+                                        keep = True
+                                        break
+                            if (not keep) and 'elementforce' in self.mesh.elements[element].solutions[self.name]:
+                                del self.mesh.elements[element].solutions[self.name]['elementforce']
+                                if 'beam_section_props' in self.mesh.elements[element].solutions[self.name]:
+                                    del self.mesh.elements[element].solutions[self.name]['beam_section_props']
+                    fobj.write(line41+'\n')
+
+                elif res == 'strain' and ('text' in self.results['strain']):
+                    self.writeElementFieldText(fobj, 'strain', 'ELEMENT STRAINS')
+
+                elif res == 'stress' and ('text' in self.results['stress']):
+                    self.writeElementFieldText(fobj, 'stress', 'ELEMENT STRESSES')
+
+                else:
+                    pass
+
+            fobj.write('\n\n\n')
+            fobj.close()
+
+        else:
+            print('ERROR: problem writing to solution file '+filename+'.res')
 
 
 
 
 
 class StaticPlastic(Solution):
-	'''
+    '''
 Non-linear Static solver with material
 plasticity.
 '''
-	def __init__(self,name,mesh):
-		self.type = 'StaticPlastic'
-		super(StaticPlastic,self).__init__(name,mesh)
+    def __init__(self,name,mesh):
+        self.type = 'StaticPlastic'
+        super(StaticPlastic,self).__init__(name,mesh)
 
 
 
 
 
 class Eigenmodes(Solution):
-	'''
+    '''
 Eigenmodes solver. Solves for eigenfrequencies
 given the modified stiffness matrix, K_11, and the
 modified mass matrix, M_11.
 '''
-	def __init__(self,name,mesh):
-		self.type = 'Eigenmodes'
-		super(Eigenmodes,self).__init__(name,mesh)
-		self.is3D = True
-		for element in mesh.elements:
-			if mesh.elements[element].type in ['ROD2N2D', 'BEAM2N2D', 'TRI3N',
-								'TRI6N', 'QUAD4N', 'QUAD8N']:
-				self.is3D = False
-				break
+    def __init__(self,name,mesh):
+        self.type = 'Eigenmodes'
+        super(Eigenmodes,self).__init__(name,mesh)
+        self.is3D = True
+        for element in mesh.elements:
+            if mesh.elements[element].type in ['ROD2N2D', 'BEAM2N2D', 'TRI3N',
+                                'TRI6N', 'QUAD4N', 'QUAD8N']:
+                self.is3D = False
+                break
 
 
-	def calcCenterOfMass(self):
-		'''
-	Calculate the center of mass for the
-	mesh used in this solution.
-	'''
-		self.mesh.centerOfMass = np.array([[0.],[0.],[0.]])
-		for element in self.mesh.elements:
-			for node in range(len(self.mesh.elements[element].nodes)):
-				self.mesh.centerOfMass += self.mesh.elements[element].M[0][0]*np.array(self.mesh.elements[element].nodes[node].coord)
-		self.mesh.centerOfMass = self.mesh.centerOfMass*(1.0/self.mesh.totalMass[0])
+    def calcCenterOfMass(self):
+        '''
+    Calculate the center of mass for the
+    mesh used in this solution.
+    '''
+        self.mesh.centerOfMass = np.array([[0.],[0.],[0.]])
+        for element in self.mesh.elements:
+            for node in range(len(self.mesh.elements[element].nodes)):
+                self.mesh.centerOfMass += self.mesh.elements[element].M[0][0]*np.array(self.mesh.elements[element].nodes[node].coord)
+        self.mesh.centerOfMass = self.mesh.centerOfMass*(1.0/self.mesh.totalMass[0])
 
 
-	def calcInertiaTensor(self):
-		'''
-	Calculate the inertia tensor for the
-	mesh used in this solution. Both about
-	the origin and about the center of mass.
-	'''
-		Ixx = 0.
-		Iyy = 0.
-		Izz = 0.
-		Ixy = 0.
-		Ixz = 0.
-		Iyz = 0.
-		for element in self.mesh.elements:
-			for node in range(len(self.mesh.elements[element].nodes)):
-				Ixx += self.mesh.elements[element].M[0][0]*(self.mesh.elements[element].nodes[node].coord[1][0]**2 + \
-															self.mesh.elements[element].nodes[node].coord[2][0]**2)
-				Iyy += self.mesh.elements[element].M[0][0]*(self.mesh.elements[element].nodes[node].coord[0][0]**2 + \
-															self.mesh.elements[element].nodes[node].coord[2][0]**2)
-				Izz += self.mesh.elements[element].M[0][0]*(self.mesh.elements[element].nodes[node].coord[0][0]**2 + \
-															self.mesh.elements[element].nodes[node].coord[1][0]**2)
-				Ixy += self.mesh.elements[element].M[0][0]*(self.mesh.elements[element].nodes[node].coord[0][0]*self.mesh.elements[element].nodes[node].coord[1][0])
-				Ixz += self.mesh.elements[element].M[0][0]*(self.mesh.elements[element].nodes[node].coord[0][0]*self.mesh.elements[element].nodes[node].coord[2][0])
-				Iyz += self.mesh.elements[element].M[0][0]*(self.mesh.elements[element].nodes[node].coord[1][0]*self.mesh.elements[element].nodes[node].coord[2][0])
-		self.mesh.inertiaOrigin = np.array([[ Ixx,-Ixy,-Ixz],
-											[-Ixy, Iyy,-Iyz],
-											[-Ixz,-Iyz, Izz]])
-		Ixx = 0.
-		Iyy = 0.
-		Izz = 0.
-		Ixy = 0.
-		Ixz = 0.
-		Iyz = 0.
-		for element in self.mesh.elements:
-			for node in range(len(self.mesh.elements[element].nodes)):
-				Ixx += self.mesh.elements[element].M[0][0]*((self.mesh.elements[element].nodes[node].coord[1][0]-self.mesh.centerOfMass[1][0])**2 + \
-															(self.mesh.elements[element].nodes[node].coord[2][0]-self.mesh.centerOfMass[2][0])**2)
-				Iyy += self.mesh.elements[element].M[0][0]*((self.mesh.elements[element].nodes[node].coord[0][0]-self.mesh.centerOfMass[0][0])**2 + \
-															(self.mesh.elements[element].nodes[node].coord[2][0]-self.mesh.centerOfMass[2][0])**2)
-				Izz += self.mesh.elements[element].M[0][0]*((self.mesh.elements[element].nodes[node].coord[0][0]-self.mesh.centerOfMass[0][0])**2 + \
-															(self.mesh.elements[element].nodes[node].coord[1][0]-self.mesh.centerOfMass[1][0])**2)
-				Ixy += self.mesh.elements[element].M[0][0]*((self.mesh.elements[element].nodes[node].coord[0][0]-self.mesh.centerOfMass[0][0])\
-														   *(self.mesh.elements[element].nodes[node].coord[1][0]-self.mesh.centerOfMass[1][0]))
-				Ixz += self.mesh.elements[element].M[0][0]*((self.mesh.elements[element].nodes[node].coord[0][0]-self.mesh.centerOfMass[0][0])\
-														   *(self.mesh.elements[element].nodes[node].coord[2][0]-self.mesh.centerOfMass[2][0]))
-				Iyz += self.mesh.elements[element].M[0][0]*((self.mesh.elements[element].nodes[node].coord[1][0]-self.mesh.centerOfMass[1][0])\
-														   *(self.mesh.elements[element].nodes[node].coord[2][0]-self.mesh.centerOfMass[2][0]))
-		self.mesh.inertiaCenterOfMass = np.array([[ Ixx,-Ixy,-Ixz],
-												  [-Ixy, Iyy,-Iyz],
-												  [-Ixz,-Iyz, Izz]])
+    def calcInertiaTensor(self):
+        '''
+    Calculate the inertia tensor for the
+    mesh used in this solution. Both about
+    the origin and about the center of mass.
+    '''
+        Ixx = 0.
+        Iyy = 0.
+        Izz = 0.
+        Ixy = 0.
+        Ixz = 0.
+        Iyz = 0.
+        for element in self.mesh.elements:
+            for node in range(len(self.mesh.elements[element].nodes)):
+                Ixx += self.mesh.elements[element].M[0][0]*(self.mesh.elements[element].nodes[node].coord[1][0]**2 + \
+                                                            self.mesh.elements[element].nodes[node].coord[2][0]**2)
+                Iyy += self.mesh.elements[element].M[0][0]*(self.mesh.elements[element].nodes[node].coord[0][0]**2 + \
+                                                            self.mesh.elements[element].nodes[node].coord[2][0]**2)
+                Izz += self.mesh.elements[element].M[0][0]*(self.mesh.elements[element].nodes[node].coord[0][0]**2 + \
+                                                            self.mesh.elements[element].nodes[node].coord[1][0]**2)
+                Ixy += self.mesh.elements[element].M[0][0]*(self.mesh.elements[element].nodes[node].coord[0][0]*self.mesh.elements[element].nodes[node].coord[1][0])
+                Ixz += self.mesh.elements[element].M[0][0]*(self.mesh.elements[element].nodes[node].coord[0][0]*self.mesh.elements[element].nodes[node].coord[2][0])
+                Iyz += self.mesh.elements[element].M[0][0]*(self.mesh.elements[element].nodes[node].coord[1][0]*self.mesh.elements[element].nodes[node].coord[2][0])
+        self.mesh.inertiaOrigin = np.array([[ Ixx,-Ixy,-Ixz],
+                                            [-Ixy, Iyy,-Iyz],
+                                            [-Ixz,-Iyz, Izz]])
+        Ixx = 0.
+        Iyy = 0.
+        Izz = 0.
+        Ixy = 0.
+        Ixz = 0.
+        Iyz = 0.
+        for element in self.mesh.elements:
+            for node in range(len(self.mesh.elements[element].nodes)):
+                Ixx += self.mesh.elements[element].M[0][0]*((self.mesh.elements[element].nodes[node].coord[1][0]-self.mesh.centerOfMass[1][0])**2 + \
+                                                            (self.mesh.elements[element].nodes[node].coord[2][0]-self.mesh.centerOfMass[2][0])**2)
+                Iyy += self.mesh.elements[element].M[0][0]*((self.mesh.elements[element].nodes[node].coord[0][0]-self.mesh.centerOfMass[0][0])**2 + \
+                                                            (self.mesh.elements[element].nodes[node].coord[2][0]-self.mesh.centerOfMass[2][0])**2)
+                Izz += self.mesh.elements[element].M[0][0]*((self.mesh.elements[element].nodes[node].coord[0][0]-self.mesh.centerOfMass[0][0])**2 + \
+                                                            (self.mesh.elements[element].nodes[node].coord[1][0]-self.mesh.centerOfMass[1][0])**2)
+                Ixy += self.mesh.elements[element].M[0][0]*((self.mesh.elements[element].nodes[node].coord[0][0]-self.mesh.centerOfMass[0][0])\
+                                                           *(self.mesh.elements[element].nodes[node].coord[1][0]-self.mesh.centerOfMass[1][0]))
+                Ixz += self.mesh.elements[element].M[0][0]*((self.mesh.elements[element].nodes[node].coord[0][0]-self.mesh.centerOfMass[0][0])\
+                                                           *(self.mesh.elements[element].nodes[node].coord[2][0]-self.mesh.centerOfMass[2][0]))
+                Iyz += self.mesh.elements[element].M[0][0]*((self.mesh.elements[element].nodes[node].coord[1][0]-self.mesh.centerOfMass[1][0])\
+                                                           *(self.mesh.elements[element].nodes[node].coord[2][0]-self.mesh.centerOfMass[2][0]))
+        self.mesh.inertiaCenterOfMass = np.array([[ Ixx,-Ixy,-Ixz],
+                                                  [-Ixy, Iyy,-Iyz],
+                                                  [-Ixz,-Iyz, Izz]])
 
 
-	def calcEigenvalues(self):
-		'''
-	Calculate selected number of eigenvalues
-	using the scipy sparsity matrix solver.
-	
-		([K] - w2[M])[D] = [0]
+    def calcEigenvalues(self):
+        '''
+    Calculate selected number of eigenvalues
+    using the scipy sparsity matrix solver.
+    
+        ([K] - w2[M])[D] = [0]
 
-	self.K_11				- Stiffness matrix of model
-							  modified to exclude DOFs
-							  listed in self.fixedDOFs.
-	self.M_11				- Mass matrix of model
-							  modified to exclude DOFs
-							  listed in self.fixedDOFs.
-	self.X					- Mass normalized eigenvectors
-							  modified to exclude DOFs
-							  listed in self.fixedDOFs.
-	self.fixedDOFs			- List of fixed DOFs.
-	self.mesh.nDOFs			- Total number of DOFs.
-	self.eigenvalues		- List of caluclated
-							  eigenvalues.
-	self.eigenfrequencies	- self.eigenvalues converted
-							  to frequencies.
-								eigf = sqrt(eigv)/2pi
-	self.eigenvectors		- Eigenvectors used to
-							  build displaylists in
-							  viewer showing the
-							  eigenmodes in the model
-							  corresponding to their
-							  eigenfrequencies.
-	'''
-		try:
-			from eigen_solve import solve_generalized_eigenpairs
-			self.eigenvalues, self.eigenvectors, _eigen_backend = (
-				solve_generalized_eigenpairs(
-					self.K_11, self.M_11, self.results['modeshapes'],
-					sigma=0, which='LM', tol=1.0e-5, maxiter=10000))
-		except ArpackNoConvergence as ee:
-			eigs = ee.eigenvalues
-			svecs = ee.eigenvectors
-			output('only %d eigenvalues converged!' % len(eigs))
+    self.K_11				- Stiffness matrix of model
+                              modified to exclude DOFs
+                              listed in self.fixedDOFs.
+    self.M_11				- Mass matrix of model
+                              modified to exclude DOFs
+                              listed in self.fixedDOFs.
+    self.X					- Mass normalized eigenvectors
+                              modified to exclude DOFs
+                              listed in self.fixedDOFs.
+    self.fixedDOFs			- List of fixed DOFs.
+    self.mesh.nDOFs			- Total number of DOFs.
+    self.eigenvalues		- List of caluclated
+                              eigenvalues.
+    self.eigenfrequencies	- self.eigenvalues converted
+                              to frequencies.
+                                eigf = sqrt(eigv)/2pi
+    self.eigenvectors		- Eigenvectors used to
+                              build displaylists in
+                              viewer showing the
+                              eigenmodes in the model
+                              corresponding to their
+                              eigenfrequencies.
+    '''
+        try:
+            self.eigenvalues, self.eigenvectors = sp.linalg.eigsh(self.K_11,self.results['modeshapes'],self.M_11,
+                                sigma=0,which='LM',tol=1.0e-5,maxiter=10000)
+        except sp.linalg.ArpackNoConvergence as ee:
+            eigs = ee.eigenvalues
+            svecs = ee.eigenvectors
+            output('only %d eigenvalues converged!' % len(eigs))
 
-		self.eigenfrequencies = []
-		for i in range(len(self.eigenvalues)):
-			if self.eigenvalues[i] <= 0.:
-				print('\tfound negative eigenvalues!!!')
-				self.eigenfrequencies.append(
-					sqrt(abs(self.eigenvalues[i])) / (2.0 * 3.14159))
-			else:
-				self.eigenfrequencies.append(
-					sqrt(self.eigenvalues[i]) / (2.0 * 3.14159))
+        self.eigenfrequencies = []
+        for i in range(len(self.eigenvalues)):
+            if self.eigenvalues[i] <= 0.:
+                print('\tfound negative eigenvalues!!!')
+                self.eigenfrequencies.append(sqrt(abs(self.eigenvalues[i])/(2.0*3.14159)))
+            else:
+                self.eigenfrequencies.append(sqrt(self.eigenvalues[i])/(2.0*3.14159))
 
-		self.X = self.eigenvectors.copy()
-		for DOF in range(self.mesh.nDOFs):
-			if DOF not in self.fixedDOFs:
-				pass
-			else:
-				self.eigenvectors = np.insert(self.eigenvectors,DOF,0.,axis=0)
+        self.X = self.eigenvectors.copy()
+        for DOF in range(self.mesh.nDOFs):
+            if DOF not in self.fixedDOFs:
+                pass
+            else:
+                self.eigenvectors = np.insert(self.eigenvectors,DOF,0.,axis=0)
+
+        # Base-motion participation terms for *.mod / ModalDynamic reuse
+        computeBaseMotionTransforms(self)
 
 
-	def calcModalEffectiveMass(self):
-		'''
-	Calculate the modal effective mass for
-	every eigenmode in all six directions
-	(X, Y, Z, ROTX, ROTY, ROTZ) using the 
-	normalized eigenvectors.
-	'''
-		nModes = self.results['modeshapes']
-		nDOFs = self.mesh.nDOFs+len(self.MPCs)
-		NFMT = self.mesh.NFMT
-		NFAT = self.mesh.NFAT
-
-		self.massOfFixedDOFs = np.zeros(3)
-		self.centerOfFixedDOFs = np.zeros(3)
-		x_count = 0
-		y_count = 0
-		z_count = 0
-		for DOF in self.fixedDOFs:
-			Nodes = sorted(NFMT.keys())
-			previous_node = Nodes[0]
-			for node in Nodes:
-				if previous_node == node:
-					pass
-				elif NFMT[previous_node] <= DOF < NFMT[node]:
-					dof_count = 0
-					for dof in range(6):
-						if NFAT[previous_node][dof] == 1:
-							if NFMT[previous_node]+dof_count == DOF:
-								if dof_count == 0:
-									self.centerOfFixedDOFs[0] += self.mesh.nodes[previous_node].coord[0][0]
-									self.massOfFixedDOFs[0] += self.mesh.M[DOF]
-									x_count += 1
-								elif dof_count == 1:
-									self.centerOfFixedDOFs[1] += self.mesh.nodes[previous_node].coord[1][0]
-									self.massOfFixedDOFs[1] += self.mesh.M[DOF]
-									y_count += 1
-								elif dof_count == 2:
-									self.centerOfFixedDOFs[2] += self.mesh.nodes[previous_node].coord[2][0]
-									self.massOfFixedDOFs[2] += self.mesh.M[DOF]
-									z_count += 1
-								else:
-									pass
-							dof_count += 1
-				elif node == Nodes[-1] and DOF > NFMT[node]:
-					dof_count = 0
-					for dof in range(6):
-						if NFAT[node][dof] == 1:
-							if NFMT[node]+dof_count == DOF:
-								if dof_count == 0:
-									self.centerOfFixedDOFs[0] += self.mesh.nodes[node].coord[0][0]
-									self.massOfFixedDOFs[0] += self.mesh.M[DOF]
-									x_count += 1
-								elif dof_count == 1:
-									self.centerOfFixedDOFs[1] += self.mesh.nodes[node].coord[1][0]
-									self.massOfFixedDOFs[1] += self.mesh.M[DOF]
-									y_count += 1
-								elif dof_count == 2:
-									self.centerOfFixedDOFs[2] += self.mesh.nodes[node].coord[2][0]
-									self.massOfFixedDOFs[2] += self.mesh.M[DOF]
-									z_count += 1
-								else:
-									pass
-							dof_count += 1
-				else:
-					pass
-				previous_node = node
-
-		if x_count != 0:
-			self.centerOfFixedDOFs[0] /= x_count
-		if y_count != 0:
-			self.centerOfFixedDOFs[1] /= y_count
-		if z_count != 0:
-			self.centerOfFixedDOFs[2] /= z_count
-		x_c0 = self.centerOfFixedDOFs[0]
-		y_c0 = self.centerOfFixedDOFs[1]
-		z_c0 = self.centerOfFixedDOFs[2]
-
-		# Define e, the 6x1 matrix with a single non-zero element
-		e = [np.array([[1.], [0.], [0.], [0.], [0.], [0.]]),
-			 np.array([[0.], [1.], [0.], [0.], [0.], [0.]]),
-			 np.array([[0.], [0.], [1.], [0.], [0.], [0.]]),
-			 np.array([[0.], [0.], [0.], [1.], [0.], [0.]]),
-			 np.array([[0.], [0.], [0.], [0.], [1.], [0.]]),
-			 np.array([[0.], [0.], [0.], [0.], [0.], [1.]])]
-
-		# Calculate the base excitation vectors
-		excitation_vectors = np.zeros((nDOFs,6))
-		for node in self.mesh.nodes:
-			dx = self.mesh.nodes[node].coord[0][0] - x_c0
-			dy = self.mesh.nodes[node].coord[1][0] - y_c0
-			dz = self.mesh.nodes[node].coord[2][0] - z_c0
-			v = np.array([[1., 0., 0., 0., dz, -dy],
-						  [0., 1., 0., -dz, 0., dx],
-						  [0., 0., 1., dy, -dx, 0.],
-						  [0., 0., 0., 1., 0., 0.],
-						  [0., 0., 0., 0., 1., 0.],
-						  [0., 0., 0., 0., 0., 1.]])
-			n_dof = 0
-			for dof in range(6):
-				if NFAT[node][dof] == 1:
-					DOF = NFMT[node] + n_dof
-					n_dof += 1
-					if dof == 0:
-						T = v.dot(e[0])
-						for i in range(6):
-							excitation_vectors[DOF][i] += T[i][0]
-					elif dof == 1:
-						T = v.dot(e[1])
-						for i in range(6):
-							excitation_vectors[DOF][i] += T[i][0]
-					elif dof == 2:
-						T = v.dot(e[2])
-						for i in range(6):
-							excitation_vectors[DOF][i] += T[i][0]
-					elif dof == 3:
-						T = v.dot(e[3])
-						excitation_vectors[DOF][dof] += T[dof][0]
-					elif dof == 4:
-						T = v.dot(e[4])
-						excitation_vectors[DOF][dof] += T[dof][0]
-					elif dof == 5:
-						T = v.dot(e[5])
-						excitation_vectors[DOF][dof] += T[dof][0]
-					else:
-						pass
-				else:
-					pass
-		excitation_vectors = excitation_vectors[self.index11]
-		excitation_vectors = excitation_vectors[:nDOFs-len(self.fixedDOFs)]
-		
-		# Calculate the modal effective masses
-		self.modalMass = {}
-		if hasattr(self,'modesRemoved'):
-			for mode in range(nModes-self.modesRemoved):
-				self.modalMass[mode+1] = [0., 0., 0., 0., 0., 0.]
-				for dof in range(6):
-					self.modalMass[mode+1][dof] = (self.X[:,mode] @ self.M_11 @ excitation_vectors[:,dof])**2
-		else:
-			for mode in range(nModes):
-				self.modalMass[mode+1] = [0., 0., 0., 0., 0., 0.]
-				for dof in range(6):
-					self.modalMass[mode+1][dof] = (self.X[:,mode] @ self.M_11 @ excitation_vectors[:,dof])**2
-			
-
-	def calcStrainEnergyDensity(self):
-		'''
-	Calculate element strain energy density
-	as requested in input file.
-	'''
-		pass
+    def writeModFile(self, basename):
+        '''Write Eigenmodes handoff package <basename>.mod for ModalDynamic.'''
+        self._source_sol_name = basename
+        return write_mod_file(self, basename)
 
 
-	def writeResults(self,filename):
-		'''
-	Writes results summary to *.res-file with
-	eigenfrequencies, mass, center of mass,
-	inertia tensor and modal effective mass.
-	'''
-		if os.path.exists(filename+'.res'):
-			fobj = open(filename+'.res', 'a')
-			fobj.write('\n\n\n    |------^------^------^------^------^------^------|\n')
-			fobj.write('\t\t\tSOLUTION: '+self.name+' ('+self.type+')\n')
-			fobj.write('    |------^------^------^------^------^------^------|\n\n')
-			fobj.write('\n\t\t\t TOTAL MASS:\n\t\t\t %6.3E\n' % (self.mesh.totalMass[0]))
-			self.calcCenterOfMass()
-			fobj.write('\n\t\t   CENTER OF MASS:\n\t\t [ %.2f, %.2f, %.2f ]\n' % (self.mesh.centerOfMass[0][0], \
-																				  self.mesh.centerOfMass[1][0], \
-																				  self.mesh.centerOfMass[2][0]))
-			self.calcInertiaTensor()
-			fobj.write('\n\t\t   INERTIA TENSOR (ABOUT ORIGIN):')
-			fobj.write('\n\t\t [ %.4E, %.4E, %.4E ]' % (self.mesh.inertiaOrigin[0][0], \
-														  self.mesh.inertiaOrigin[0][1], \
-														  self.mesh.inertiaOrigin[0][2]))
-			fobj.write('\n\t\t [ %.4E, %.4E, %.4E ]' % (self.mesh.inertiaOrigin[1][0], \
-														  self.mesh.inertiaOrigin[1][1], \
-														  self.mesh.inertiaOrigin[1][2]))
-			fobj.write('\n\t\t [ %.4E, %.4E, %.4E ]' % (self.mesh.inertiaOrigin[2][0], \
-														  self.mesh.inertiaOrigin[2][1], \
-														  self.mesh.inertiaOrigin[2][2]))
-			fobj.write('\n\n\t\t   INERTIA TENSOR (ABOUT CENTER OF MASS):')
-			fobj.write('\n\t\t [ %.4E, %.4E, %.4E ]' % (self.mesh.inertiaCenterOfMass[0][0], \
-														  self.mesh.inertiaCenterOfMass[0][1], \
-														  self.mesh.inertiaCenterOfMass[0][2]))
-			fobj.write('\n\t\t [ %.4E, %.4E, %.4E ]' % (self.mesh.inertiaCenterOfMass[1][0], \
-														  self.mesh.inertiaCenterOfMass[1][1], \
-														  self.mesh.inertiaCenterOfMass[1][2]))
-			fobj.write('\n\t\t [ %.4E, %.4E, %.4E ]' % (self.mesh.inertiaCenterOfMass[2][0], \
-														  self.mesh.inertiaCenterOfMass[2][1], \
-														  self.mesh.inertiaCenterOfMass[2][2]))
-			self.calcModalEffectiveMass()
-			line11 = '  |-----------------------------------------------------------------------------------------------------|'
-			line12 = '  |------^----------------^------------^------------^------------^------------^------------^------------|'
-			line13 = '  |-----------------------^------------^------------^------------^------------^------------^------------|'
-			template1 = '  |{0:6}|{1:16}|{2:12}|{3:12}|{4:12}|{5:12}|{6:12}|{7:12}|'
-			template2 = '  |{0:23}|{1:12}|{2:12}|{3:12}|{4:12}|{5:12}|{6:12}|'
-			for i in self.results:
-				if i == 'modeshapes':
-					header = (' MODE ', ' EIGENFREQUENCY ', '  M_EFF_X', '  M_EFF_Y', '  M_EFF_Z', '  M_EFF_RX', '  M_EFF_RY', '  M_EFF_RZ')
-					fobj.write('\n\n\n\t\tEIGENMODES / EIGENFREQUENCY / MODAL EFFECTIVE MASS\n')
-					fobj.write(line11+'\n')
-					fobj.write(template1.format(*header)+'\n')
-					fobj.write(line12+'\n')
-					m_effX_total = 0.
-					m_effY_total = 0.
-					m_effZ_total = 0.
-					m_effRX_total = 0.
-					m_effRY_total = 0.
-					m_effRZ_total = 0.
-					if hasattr(self,'modesRemoved'):
-						for j in range(self.results[i]-self.modesRemoved):
-							nodeRes = ['  %03d' % (j+1)]
-							nodeRes.append('    %.4E' % (self.eigenfrequencies[j]))
-							nodeRes.append(' %.4E' % (self.modalMass[j+1][0]))
-							m_effX_total += self.modalMass[j+1][0]
-							nodeRes.append(' %.4E' % (self.modalMass[j+1][1]))
-							m_effY_total += self.modalMass[j+1][1]
-							nodeRes.append(' %.4E' % (self.modalMass[j+1][2]))
-							m_effZ_total += self.modalMass[j+1][2]
-							nodeRes.append(' %.4E' % (self.modalMass[j+1][3]))
-							m_effRX_total += self.modalMass[j+1][3]
-							nodeRes.append(' %.4E' % (self.modalMass[j+1][4]))
-							m_effRY_total += self.modalMass[j+1][4]
-							nodeRes.append(' %.4E' % (self.modalMass[j+1][5]))
-							m_effRZ_total += self.modalMass[j+1][5]
-							fobj.write(template1.format(*nodeRes)+'\n')
-					else:
-						for j in range(self.results[i]):
-							nodeRes = ['  %03d' % (j+1)]
-							nodeRes.append('    %.4E' % (self.eigenfrequencies[j]))
-							nodeRes.append(' %.4E' % (self.modalMass[j+1][0]))
-							m_effX_total += self.modalMass[j+1][0]
-							nodeRes.append(' %.4E' % (self.modalMass[j+1][1]))
-							m_effY_total += self.modalMass[j+1][1]
-							nodeRes.append(' %.4E' % (self.modalMass[j+1][2]))
-							m_effZ_total += self.modalMass[j+1][2]
-							nodeRes.append(' %.4E' % (self.modalMass[j+1][3]))
-							m_effRX_total += self.modalMass[j+1][3]
-							nodeRes.append(' %.4E' % (self.modalMass[j+1][4]))
-							m_effRY_total += self.modalMass[j+1][4]
-							nodeRes.append(' %.4E' % (self.modalMass[j+1][5]))
-							m_effRZ_total += self.modalMass[j+1][5]
-							fobj.write(template1.format(*nodeRes)+'\n')
-					fobj.write(line12+'\n')
-					nodeRes = ['  SUM MODAL EFF. MASS']
-					nodeRes.append(' %.4E' % (m_effX_total))
-					nodeRes.append(' %.4E' % (m_effY_total))
-					nodeRes.append(' %.4E' % (m_effZ_total))
-					nodeRes.append(' %.4E' % (m_effRX_total))
-					nodeRes.append(' %.4E' % (m_effRY_total))
-					nodeRes.append(' %.4E' % (m_effRZ_total))
-					fobj.write(template2.format(*nodeRes)+'\n')
-					nodeRes = [' (% OF NON-FIXED MASS)']
-					nodeRes.append(' %.2f' % (100*m_effX_total/(self.mesh.totalMass[0] - self.massOfFixedDOFs[0])))
-					nodeRes.append(' %.2f' % (100*m_effY_total/(self.mesh.totalMass[0] - self.massOfFixedDOFs[1])))
-					nodeRes.append(' %.2f' % (100*m_effZ_total/(self.mesh.totalMass[0] - self.massOfFixedDOFs[2])))
-					nodeRes.append('  ...')
-					nodeRes.append('  ...')
-					nodeRes.append('  ...')
-					fobj.write(template2.format(*nodeRes)+'\n')
-					fobj.write(line13+'\n')
-				else:
-					pass
+    def calcModalEffectiveMass(self):
+        '''
+    Calculate the modal effective mass for
+    every eigenmode in all six directions
+    (X, Y, Z, ROTX, ROTY, ROTZ) using the 
+    normalized eigenvectors.
+    '''
+        nModes = self.results['modeshapes']
+        nDOFs = self.mesh.nDOFs+len(self.MPCs)
+        NFMT = self.mesh.NFMT
+        NFAT = self.mesh.NFAT
 
-			fobj.write('\n\n\n')
-			fobj.close()
-			self.storeNodalEigenmodesForExport()
+        self.massOfFixedDOFs = np.zeros(3)
+        self.centerOfFixedDOFs = np.zeros(3)
+        x_count = 0
+        y_count = 0
+        z_count = 0
+        for DOF in self.fixedDOFs:
+            Nodes = sorted(NFMT.keys())
+            previous_node = Nodes[0]
+            for node in Nodes:
+                if previous_node == node:
+                    pass
+                elif NFMT[previous_node] <= DOF < NFMT[node]:
+                    dof_count = 0
+                    for dof in range(6):
+                        if NFAT[previous_node][dof] == 1:
+                            if NFMT[previous_node]+dof_count == DOF:
+                                if dof_count == 0:
+                                    self.centerOfFixedDOFs[0] += self.mesh.nodes[previous_node].coord[0][0]
+                                    self.massOfFixedDOFs[0] += self.mesh.M[DOF]
+                                    x_count += 1
+                                elif dof_count == 1:
+                                    self.centerOfFixedDOFs[1] += self.mesh.nodes[previous_node].coord[1][0]
+                                    self.massOfFixedDOFs[1] += self.mesh.M[DOF]
+                                    y_count += 1
+                                elif dof_count == 2:
+                                    self.centerOfFixedDOFs[2] += self.mesh.nodes[previous_node].coord[2][0]
+                                    self.massOfFixedDOFs[2] += self.mesh.M[DOF]
+                                    z_count += 1
+                                else:
+                                    pass
+                            dof_count += 1
+                elif node == Nodes[-1] and DOF > NFMT[node]:
+                    dof_count = 0
+                    for dof in range(6):
+                        if NFAT[node][dof] == 1:
+                            if NFMT[node]+dof_count == DOF:
+                                if dof_count == 0:
+                                    self.centerOfFixedDOFs[0] += self.mesh.nodes[node].coord[0][0]
+                                    self.massOfFixedDOFs[0] += self.mesh.M[DOF]
+                                    x_count += 1
+                                elif dof_count == 1:
+                                    self.centerOfFixedDOFs[1] += self.mesh.nodes[node].coord[1][0]
+                                    self.massOfFixedDOFs[1] += self.mesh.M[DOF]
+                                    y_count += 1
+                                elif dof_count == 2:
+                                    self.centerOfFixedDOFs[2] += self.mesh.nodes[node].coord[2][0]
+                                    self.massOfFixedDOFs[2] += self.mesh.M[DOF]
+                                    z_count += 1
+                                else:
+                                    pass
+                            dof_count += 1
+                else:
+                    pass
+                previous_node = node
 
-		else:
-			print('WARNING: problem writing to solution file...')
+        if x_count != 0:
+            self.centerOfFixedDOFs[0] /= x_count
+        if y_count != 0:
+            self.centerOfFixedDOFs[1] /= y_count
+        if z_count != 0:
+            self.centerOfFixedDOFs[2] /= z_count
+        x_c0 = self.centerOfFixedDOFs[0]
+        y_c0 = self.centerOfFixedDOFs[1]
+        z_c0 = self.centerOfFixedDOFs[2]
+
+        # Define e, the 6x1 matrix with a single non-zero element
+        e = [np.array([[1.], [0.], [0.], [0.], [0.], [0.]]),
+             np.array([[0.], [1.], [0.], [0.], [0.], [0.]]),
+             np.array([[0.], [0.], [1.], [0.], [0.], [0.]]),
+             np.array([[0.], [0.], [0.], [1.], [0.], [0.]]),
+             np.array([[0.], [0.], [0.], [0.], [1.], [0.]]),
+             np.array([[0.], [0.], [0.], [0.], [0.], [1.]])]
+
+        # Calculate the base excitation vectors
+        excitation_vectors = np.zeros((nDOFs,6))
+        for node in self.mesh.nodes:
+            dx = self.mesh.nodes[node].coord[0][0] - x_c0
+            dy = self.mesh.nodes[node].coord[1][0] - y_c0
+            dz = self.mesh.nodes[node].coord[2][0] - z_c0
+            v = np.array([[1., 0., 0., 0., dz, -dy],
+                          [0., 1., 0., -dz, 0., dx],
+                          [0., 0., 1., dy, -dx, 0.],
+                          [0., 0., 0., 1., 0., 0.],
+                          [0., 0., 0., 0., 1., 0.],
+                          [0., 0., 0., 0., 0., 1.]])
+            n_dof = 0
+            for dof in range(6):
+                if NFAT[node][dof] == 1:
+                    DOF = NFMT[node] + n_dof
+                    n_dof += 1
+                    if dof == 0:
+                        T = v.dot(e[0])
+                        for i in range(6):
+                            excitation_vectors[DOF][i] += T[i][0]
+                    elif dof == 1:
+                        T = v.dot(e[1])
+                        for i in range(6):
+                            excitation_vectors[DOF][i] += T[i][0]
+                    elif dof == 2:
+                        T = v.dot(e[2])
+                        for i in range(6):
+                            excitation_vectors[DOF][i] += T[i][0]
+                    elif dof == 3:
+                        T = v.dot(e[3])
+                        excitation_vectors[DOF][dof] += T[dof][0]
+#						for i in range(6):
+#							excitation_vectors[DOF][i] += T[i][0]
+                    elif dof == 4:
+                        T = v.dot(e[4])
+                        excitation_vectors[DOF][dof] += T[dof][0]
+#						for i in range(6):
+#							excitation_vectors[DOF][i] += T[i][0]
+                    elif dof == 5:
+                        T = v.dot(e[5])
+                        excitation_vectors[DOF][dof] += T[dof][0]
+#						for i in range(6):
+#							excitation_vectors[DOF][i] += T[i][0]
+                    else:
+                        pass
+                else:
+                    pass
+        # nDOFs already includes MPC lagrange DOFs. index11 lists free DOFs
+        # first, then fixed; keep only the free partition to match M_11 / X.
+        excitation_vectors = excitation_vectors[self.index11]
+        excitation_vectors = excitation_vectors[:nDOFs-len(self.fixedDOFs)]
+        
+        # Calculate the modal effective masses
+        self.modalMass = {}
+        for mode in range(nModes):
+            self.modalMass[mode+1] = [0., 0., 0., 0., 0., 0.]
+            for dof in range(6):
+                self.modalMass[mode+1][dof] = (self.X[:,mode] @ self.M_11 @ excitation_vectors[:,dof])**2
 
 
-	def storeNodalEigenmodesForExport(self):
-		"""
-		Store normalized translational mode shapes on each node for ``*.out`` export
-		and eigenmode animation in the viewer (legacy viewFEM normalization).
-		"""
-		if not hasattr(self, 'eigenvectors') or not hasattr(self, 'eigenfrequencies'):
-			return
-		NFMT = self.mesh.NFMT
-		NFAT = self.mesh.NFAT
-		n_modes = len(self.eigenfrequencies)
-		if n_modes < 1:
-			return
+    def _elementVolume(self, element):
+        '''Estimate element volume (or equivalent for shells/beams) for SED.'''
+        et = element.type
+        if et in ('MASS1N', 'MASS1N2D'):
+            return 0.0
+        if et in ('SHELL3N', 'SHELL4N', 'SHELL6N', 'SHELL8N',
+                  'TRI3N', 'TRI6N', 'QUAD4N', 'QUAD8N'):
+            area = None
+            if et == 'SHELL3N' and hasattr(element, 'membraneB'):
+                area = abs(element.membraneB()[0])
+            elif hasattr(element, 'elementArea'):
+                area = abs(element.elementArea())
+            if area is not None and hasattr(element.section, 'thickness'):
+                return area * float(element.section.thickness)
+        if et in ('ROD2N', 'ROD2N2D', 'BEAM2N', 'BEAM2N2D'):
+            if hasattr(element, 'length') and hasattr(element.section, 'area'):
+                return abs(float(element.section.area) * float(element.length))
+        # Solids / general: reconstruct from lumped translational mass
+        if hasattr(element, 'M') and element.M is not None:
+            dens = float(element.section.material.density)
+            if dens > 0.0:
+                return float(element.M[0][0]) * len(element.nodes) / dens
+        return 1.0
 
-		scale_per_mode = []
-		for mode in range(n_modes):
-			vmax = 0.0
-			for dof in range(self.mesh.nDOFs):
-				v = abs(float(self.eigenvectors[dof, mode]))
-				if v > vmax:
-					vmax = v
-			scale_per_mode.append(vmax if vmax > 1e-30 else 1.0)
 
-		for node_key in self.mesh.nodes:
-			node = self.mesh.nodes[node_key]
-			nid = node.number
-			modes_out = []
-			for mode in range(n_modes):
-				ux = uy = uz = 0.0
-				dof_idx = 0
-				for nfs in range(6):
-					if NFAT[nid][nfs] == 1:
-						val = float(self.eigenvectors[NFMT[nid] + dof_idx, mode])
-						val /= scale_per_mode[mode]
-						if nfs == 0:
-							ux = val
-						elif nfs == 1:
-							uy = val
-						elif nfs == 2:
-							uz = val
-						dof_idx += 1
-				nfs = getattr(node, 'NFS', None)
-				if nfs and len(nfs) >= 3:
-					if nfs[0] != 1:
-						ux = 0.0
-					if nfs[1] != 1:
-						uy = 0.0
-					if nfs[2] != 1:
-						uz = 0.0
-				mag = sqrt(ux * ux + uy * uy + uz * uz)
-				modes_out.append([ux, uy, uz, 0.0, 0.0, 0.0, mag])
-			if self.name not in node.solutions:
-				node.solutions[self.name] = {}
-			node.solutions[self.name]['eigenmodes'] = {'modes': modes_out}
+    def calcStrainEnergyDensity(self):
+        '''
+    Element strain energy density for each eigenmode using the
+    mass-normalized eigenvectors:
+
+        U_e = 1/2 * φ_e^T * K_e * φ_e
+        SED_e = U_e / V_e
+
+    Stored as self.energydensity[mode] = {'element': {...}, 'nodal': {...}}.
+    '''
+        if 'energydensity' not in self.results:
+            return
+        if not hasattr(self, 'eigenvectors'):
+            return
+
+        nModes = int(self.results['modeshapes'])
+        self.energydensity = {}
+
+        for mode in range(nModes):
+            phi = self.eigenvectors[:, mode]
+            elem_sed = {}
+            for eid, el in self.mesh.elements.items():
+                if el.type in ('MASS1N', 'MASS1N2D'):
+                    continue
+                if not hasattr(el, 'K') or el.K is None:
+                    continue
+                if not hasattr(el, 'EFT') or len(el.EFT) == 0:
+                    continue
+                try:
+                    ue = np.array([phi[d] for d in el.EFT], dtype=float)
+                    Ue = 0.5 * float(ue.dot(el.K).dot(ue))
+                except Exception:
+                    continue
+                V = self._elementVolume(el)
+                elem_sed[eid] = (Ue / V) if V > 1.0e-30 else 0.0
+
+            nodal_sum = {}
+            nodal_cnt = {}
+            for eid, sed in elem_sed.items():
+                for node in self.mesh.elements[eid].nodes:
+                    n = node.number
+                    nodal_sum[n] = nodal_sum.get(n, 0.0) + sed
+                    nodal_cnt[n] = nodal_cnt.get(n, 0) + 1
+            nodal_sed = {n: nodal_sum[n] / nodal_cnt[n] for n in nodal_sum}
+            self.energydensity[mode] = {'element': elem_sed, 'nodal': nodal_sed}
+
+
+    def writeResults(self,filename):
+        '''
+    Writes results summary to *.res-file with
+    eigenfrequencies, mass, center of mass,
+    inertia tensor and modal effective mass.
+    '''
+        if os.path.exists(filename+'.res'):
+            fobj = open(filename+'.res', 'a')
+            fobj.write('\n\n\n    |------^------^------^------^------^------^------|\n')
+            fobj.write('\t\t\tSOLUTION: '+self.name+' ('+self.type+')\n')
+            fobj.write('    |------^------^------^------^------^------^------|\n\n')
+            fobj.write('\n\t\t\t TOTAL MASS:\n\t\t\t %6.3E\n' % (self.mesh.totalMass[0]))
+            self.calcCenterOfMass()
+            fobj.write('\n\t\t   CENTER OF MASS:\n\t\t [ %.2f, %.2f, %.2f ]\n' % (self.mesh.centerOfMass[0][0], \
+                                                                                  self.mesh.centerOfMass[1][0], \
+                                                                                  self.mesh.centerOfMass[2][0]))
+            self.calcInertiaTensor()
+            fobj.write('\n\t\t   INERTIA TENSOR (ABOUT ORIGIN):' % (self.mesh.totalMass[0]))
+            fobj.write('\n\t\t [ %.4E, %.4E, %.4E ]' % (self.mesh.inertiaOrigin[0][0], \
+                                                          self.mesh.inertiaOrigin[0][1], \
+                                                          self.mesh.inertiaOrigin[0][2]))
+            fobj.write('\n\t\t [ %.4E, %.4E, %.4E ]' % (self.mesh.inertiaOrigin[1][0], \
+                                                          self.mesh.inertiaOrigin[1][1], \
+                                                          self.mesh.inertiaOrigin[1][2]))
+            fobj.write('\n\t\t [ %.4E, %.4E, %.4E ]' % (self.mesh.inertiaOrigin[2][0], \
+                                                          self.mesh.inertiaOrigin[2][1], \
+                                                          self.mesh.inertiaOrigin[2][2]))
+            fobj.write('\n\n\t\t   INERTIA TENSOR (ABOUT CENTER OF MASS):' % (self.mesh.totalMass[0]))
+            fobj.write('\n\t\t [ %.4E, %.4E, %.4E ]' % (self.mesh.inertiaCenterOfMass[0][0], \
+                                                          self.mesh.inertiaCenterOfMass[0][1], \
+                                                          self.mesh.inertiaCenterOfMass[0][2]))
+            fobj.write('\n\t\t [ %.4E, %.4E, %.4E ]' % (self.mesh.inertiaCenterOfMass[1][0], \
+                                                          self.mesh.inertiaCenterOfMass[1][1], \
+                                                          self.mesh.inertiaCenterOfMass[1][2]))
+            fobj.write('\n\t\t [ %.4E, %.4E, %.4E ]' % (self.mesh.inertiaCenterOfMass[2][0], \
+                                                          self.mesh.inertiaCenterOfMass[2][1], \
+                                                          self.mesh.inertiaCenterOfMass[2][2]))
+            self.calcModalEffectiveMass()
+            line11 = '  |-----------------------------------------------------------------------------------------------------|'
+            line12 = '  |------^----------------^------------^------------^------------^------------^------------^------------|'
+            line13 = '  |-----------------------^------------^------------^------------^------------^------------^------------|'
+            template1 = '  |{0:6}|{1:16}|{2:12}|{3:12}|{4:12}|{5:12}|{6:12}|{7:12}|'
+            template2 = '  |{0:23}|{1:12}|{2:12}|{3:12}|{4:12}|{5:12}|{6:12}|'
+            for i in self.results:
+                if i == 'modeshapes':
+                    header = (' MODE ', ' EIGENFREQUENCY ', '  M_EFF_X', '  M_EFF_Y', '  M_EFF_Z', '  M_EFF_RX', '  M_EFF_RY', '  M_EFF_RZ')
+                    fobj.write('\n\n\n\t\tEIGENMODES / EIGENFREQUENCY / MODAL EFFECTIVE MASS\n')
+                    fobj.write(line11+'\n')
+                    fobj.write(template1.format(*header)+'\n')
+                    fobj.write(line12+'\n')
+                    m_effX_total = 0.
+                    m_effY_total = 0.
+                    m_effZ_total = 0.
+                    m_effRX_total = 0.
+                    m_effRY_total = 0.
+                    m_effRZ_total = 0.
+                    for j in range(self.results[i]):
+                        nodeRes = ['  %03d' % (j+1)]
+                        nodeRes.append('    %.4E' % (self.eigenfrequencies[j]))
+                        nodeRes.append(' %.4E' % (self.modalMass[j+1][0]))
+                        m_effX_total += self.modalMass[j+1][0]
+                        nodeRes.append(' %.4E' % (self.modalMass[j+1][1]))
+                        m_effY_total += self.modalMass[j+1][1]
+                        nodeRes.append(' %.4E' % (self.modalMass[j+1][2]))
+                        m_effZ_total += self.modalMass[j+1][2]
+                        nodeRes.append(' %.4E' % (self.modalMass[j+1][3]))
+                        m_effRX_total += self.modalMass[j+1][3]
+                        nodeRes.append(' %.4E' % (self.modalMass[j+1][4]))
+                        m_effRY_total += self.modalMass[j+1][4]
+                        nodeRes.append(' %.4E' % (self.modalMass[j+1][5]))
+                        m_effRZ_total += self.modalMass[j+1][5]
+                        fobj.write(template1.format(*nodeRes)+'\n')
+                    fobj.write(line12+'\n')
+                    nodeRes = ['  SUM MODAL EFF. MASS']
+                    nodeRes.append(' %.4E' % (m_effX_total))
+                    nodeRes.append(' %.4E' % (m_effY_total))
+                    nodeRes.append(' %.4E' % (m_effZ_total))
+                    nodeRes.append(' %.4E' % (m_effRX_total))
+                    nodeRes.append(' %.4E' % (m_effRY_total))
+                    nodeRes.append(' %.4E' % (m_effRZ_total))
+                    fobj.write(template2.format(*nodeRes)+'\n')
+                    nodeRes = [' (% OF NON-FIXED MASS)']
+                    nodeRes.append(' %.2f' % (100*m_effX_total/(self.mesh.totalMass[0] - self.massOfFixedDOFs[0])))
+                    nodeRes.append(' %.2f' % (100*m_effY_total/(self.mesh.totalMass[0] - self.massOfFixedDOFs[1])))
+                    nodeRes.append(' %.2f' % (100*m_effZ_total/(self.mesh.totalMass[0] - self.massOfFixedDOFs[2])))
+                    nodeRes.append('  ...')
+                    nodeRes.append('  ...')
+                    nodeRes.append('  ...')
+                    fobj.write(template2.format(*nodeRes)+'\n')
+                    fobj.write(line13+'\n')
+                else:
+                    pass
+
+            fobj.write('\n\n\n')
+            fobj.close()
+
+        else:
+            print('WARNING: problem writing to solution file...')
 
 
 
-class ModalDynamic(Eigenmodes):
-	'''
+
+
+class ModalDynamic(HistoryResultMixin, Eigenmodes):
+    '''
 Modal dynamics solver. Calculates eigenvalues
 and eigenvectors for use in a transient dynamic
 analysis. Takes dynamic forces with fixed nodes
@@ -1136,192 +1433,959 @@ fixed nodes boundary condition.
 
 Results can be requested for displacement (comes
 as relative displacement if accelerated base),
-velocity, acceleration and a fourier transform
-of the acceleration.
+velocity, acceleration, stress and strain.
 '''
-	def __init__(self,name,mesh):
-		super(ModalDynamic,self).__init__(name,mesh)
-		self.type = 'ModalDynamic'
-		self.hasBaseMotion = False
+    def __init__(self,name,mesh):
+        super(ModalDynamic,self).__init__(name,mesh)
+        self.type = 'ModalDynamic'
+        self.hasBaseMotion = False
+        self.initial_conditions = []
+        self.modesFromModFile = False
 
 
-	def assembleLoadVector(self):
-		'''
-	Assemble the load vector from loads defined in
-	the input file.
-
-	self.F		- Load vector assembled from input
-				  directly from *.sol-file.
-	self.t		- The time steps for the load as
-				  listed in *.tab-file.
-	self.n		- Number of time steps.
-	self.dt 	- Size of one time step.
-	self.time	- Total time of self.t.
-	self.forces - Loads as a function of time (self.t).
-	self.accel  - Base acceleration as a function
-				  of time (self.t).
-	'''
-		self.F = np.zeros((self.mesh.nDOFs+len(self.MPCs), 1))
-		for j in self.loads:
-			if self.loads[j].type in ['Acceleration', 'ForceDynamic']:
-				self.loads[j].calcDegreeOfFreedomForces(
-					self.mesh.nDOFs, self.mesh.NFMT)
-			else:
-				print('\n\tUNKNOWN LOAD TYPE FOR MODAL DYNAMICS:', self.loads[j].type)
-			for k in range(self.mesh.nDOFs):
-				self.F[k] += self.loads[j].F[k]
-
-			if self.loads[j].table.time[0] == 0.:
-				time_t = self.loads[j].table.time[-1]
-				n = len(self.loads[j].table.time)
-				dt = time_t/n
-				if self.hasBaseMotion:
-					self.accel = self.loads[j].table.accel
-				else:
-					self.force = self.loads[j].table.force
-				if hasattr(self, 'time'):
-					print('\n\tERROR!!!')
-					print('\tCan only use one force/acceleration table in one analysis.')
-					self.loadError = True
-				else:
-					self.t = self.loads[j].table.time
-					self.time = time_t
-					self.n = n
-					self.dt = dt
-			else:
-				print('\n\tERROR!!!')
-				print('\n\tAcceleration/Force input table must start at time t = 0.')
+    def calcEigenvalues(self):
+        '''
+    ModalDynamic no longer solves the eigenproblem. Modes must come from
+    a prior Eigenmodes solution in the same *.sol (in-memory / *.mod) or
+    via EIGENSOL + sibling *.mod.
+    '''
+        raise RuntimeError(
+            'ModalDynamic does not compute eigenmodes. '
+            'Run an Eigenmodes solution in the same *.sol first, '
+            'or set EIGENSOL to an Eigenmodes *.sol that produced a *.mod file.')
 
 
-	def ensure_modal_basis(self, deck_name, modes_cache, modes_source=None, save_path=None):
-		from modal_basis import ensure_modal_basis
-		return ensure_modal_basis(
-			self, deck_name, modes_cache, modes_source=modes_source,
-			save_path=save_path)
-
-	def calcEigenvalues(self):
-		from modal_basis import build_modal_basis_from_solution
-		basis = build_modal_basis_from_solution(self, self.name)
-		basis.apply_to_solution(self)
-
-	def calcDisplacements(self):
-		from modal_basis import run_modal_transient
-		run_modal_transient(self)
+    def applyModesPackage(self, pkg, n_modes=None):
+        '''Attach modes from an in-memory or loaded *.mod package.'''
+        if n_modes is None and 'modeshapes' in self.results:
+            n_modes = self.results['modeshapes']
+        return applyModPackage(self, pkg, n_modes=n_modes)
 
 
-	def exportToCSV(self,filename):
-		'''
-	Writes requested results to *.csv-file.
-	'''
-		# write results to *.csv file if
-		# user requested results in text
-		text_nodes = []
-		text_result = []
-		has_time = False
-		has_frf = False
-		for result in self.results:
-			if result in ['displacement', 'velocity', 'acceleration', 'frf_accel']:
-				if 'text' in self.results[result]:
-					text_result.append(result)
-					for node in self._nodes_for_result_key(result, 'text'):
-						text_nodes.append(node)
+    def buildInitialState(self, n_free):
+        '''
+    Build free-DOF initial displacement/velocity vectors from INITIAL
+    keywords (nodeset + ux,uy,uz[,rx,ry,rz]). Unspecified DOFs remain zero.
+    '''
+        init_disp = np.zeros((n_free, 1))
+        init_velc = np.zeros((n_free, 1))
+        if not self.initial_conditions:
+            return init_disp, init_velc
 
-		if len(text_nodes) != 0:
-			write_to_csv = {}
-			for node in self.displacement:
-				if node in text_nodes and 'displacement' in text_result:
-					if has_time == False:
-						has_time = True
-					if 'displacement' not in write_to_csv:
-						write_to_csv['displacement'] = {}
-					if node not in write_to_csv['displacement']:
-						write_to_csv['displacement'][node] = {}
-					for dof in self.displacement[node]:
-						write_to_csv['displacement'][node][dof] = self.displacement[node][dof]
-			for node in self.velocity:
-				if node in text_nodes and 'velocity' in text_result:
-					if has_time == False:
-						has_time = True
-					if 'velocity' not in write_to_csv:
-						write_to_csv['velocity'] = {}
-					if node not in write_to_csv['velocity']:
-						write_to_csv['velocity'][node] = {}
-					for dof in self.velocity[node]:
-						write_to_csv['velocity'][node][dof] = self.velocity[node][dof]
-			for node in self.acceleration:
-				if node in text_nodes and 'acceleration' in text_result:
-					if has_time == False:
-						has_time = True
-					if 'acceleration' not in write_to_csv:
-						write_to_csv['acceleration'] = {}
-					if node not in write_to_csv['acceleration']:
-						write_to_csv['acceleration'][node] = {}
-					for dof in self.acceleration[node]:
-						write_to_csv['acceleration'][node][dof] = self.acceleration[node][dof]
-				if 0 in self.acceleration:
-					write_to_csv['acceleration'][0] = {}
-					for dof in self.acceleration[0]:
-						write_to_csv['acceleration'][0][dof] = self.acceleration[0][dof]
-			for node in self.frf_accel:
-				if node in text_nodes and 'frf_accel' in text_result:
-					if has_frf == False:
-						has_frf = True
-					if 'frf_accel' not in write_to_csv:
-						write_to_csv['frf_accel'] = {}
-					if node not in write_to_csv['frf_accel']:
-						write_to_csv['frf_accel'][node] = {}
-					for dof in self.frf_accel[node]:
-						write_to_csv['frf_accel'][node][dof] = self.frf_accel[node][dof]
+        # Map global DOF -> row in free-DOF vector (index11[:n_free])
+        free_dofs = self.index11[:n_free]
+        free_row = {dof: i for i, dof in enumerate(free_dofs)}
 
-			if os.path.exists(filename+'.csv'):
-				print('\n\tOverwriting '+filename+'.csv')
-			fobj = open(filename+'.csv', 'w')
-			if has_time:
-				fobj.write('time')
-			if has_frf:
-				if has_time:
-					fobj.write(',freq')
-				else:
-					fobj.write('freq')
-			for res in write_to_csv:
-				if res in text_result:
-					for node in write_to_csv[res]:
-						if node in text_nodes or node == 0:
-							for dof in write_to_csv[res][node]:
-								fobj.write(','+res+'_node_'+str(node)+'_'+dof)
-			fobj.write('\n')
-			n_f = 0
-			if hasattr(self,'f'):
-				n_f = len(self.f)
-			for n in range(self.n):
-				if has_time:
-						fobj.write(str(self.t[n]))
-				if has_frf:
-					if has_time:
-						if n < n_f:
-							fobj.write(','+str(self.f[n]))
-						else:
-							fobj.write(',---')
-					else:
-						if n < n_f:
-							fobj.write(str(self.f[n]))
-						else:
-							fobj.write('---')
-				for res in write_to_csv:
-					for node in write_to_csv[res]:
-						for dof in write_to_csv[res][node]:
-							if res in ['displacement', 'velocity', 'acceleration']:
-								fobj.write(','+str(write_to_csv[res][node][dof][n]))
-							else:
-								if n < n_f:
-									fobj.write(','+str(write_to_csv[res][node][dof]['MAGN'][n]))
-								else:
-									fobj.write(',---')
-				fobj.write('\n')
-			fobj.close()
+        for ic in self.initial_conditions:
+            nodeset_id = ic['nodeset']
+            if nodeset_id not in self.nodesets:
+                print('\n\tERROR:\n\tINITIAL %s references undefined nodeset %s' %
+                      (ic['type'], nodeset_id))
+                continue
+            values = ic['values']
+            # values[0..5] -> X,Y,Z,RX,RY,RZ (missing trailing components = 0)
+            comps = list(values) + [0.] * (6 - len(values))
+            target = init_disp if ic['type'] == 'Displacement' else init_velc
+            for node in self.nodesets[nodeset_id]:
+                if node not in self.mesh.nodes:
+                    continue
+                k = 0
+                for nfs in range(6):
+                    if self.mesh.nodes[node].NFS[nfs] == 1:
+                        gdof = self.mesh.NFMT[node] + k
+                        if gdof in free_row:
+                            target[free_row[gdof], 0] = comps[nfs]
+                        k += 1
+        return init_disp, init_velc
 
 
+    def assembleLoadVector(self):
+        '''
+    Assemble the load vector from loads defined in
+    the input file.
+    
+    self.F		- Load vector assembled from input
+                  directly from *.sol-file.
+    self.t		- The time steps for the load as
+                  listed in *.tab-file.
+    self.n		- Number of time steps.
+    self.dt 	- Size of one time step.
+    self.time	- Total time of self.t.
+    self.forces - Loads as a function of time (self.t).
+    self.accel  - Base acceleration as a function
+                  of time (self.t).
+    '''
+        self.F = np.zeros((self.mesh.nDOFs+len(self.MPCs),1))
+        for j in self.loads:
+            if self.loads[j].type in ['Acceleration', 'ForceDynamic']:
+                self.loads[j].calcDegreeOfFreedomForces(self.mesh.nDOFs,self.mesh.NFMT,self.mesh.nodes)
+            else:
+                print('\n\tUNKNOWN LOAD TYPE FOR MODAL DYNAMCS:', self.loads[j].type)
+            for k in range(self.mesh.nDOFs):
+                self.F[k] += self.loads[j].F[k]
+
+            if self.loads[j].table.time[0] == 0.:
+                time = self.loads[j].table.time[-1]
+                n = len(self.loads[j].table.time)
+                dt = time/n
+                if self.hasBaseMotion:
+                    self.accel = self.loads[j].table.accel
+                else:
+                    self.force = self.loads[j].table.force
+                if hasattr(self,'time'):
+                    print('\n\tERROR!!!')
+                    print('\tCan only use one force/acceleration table in one analysis.')
+                    self.loadError = True
+                else:
+                    self.t = self.loads[j].table.time
+                    self.time = time
+                    self.n = n
+                    self.dt = dt
+            else:
+                print('\n\tERROR!!!')
+                print('\n\tAcceleration/Force input table must start at time t = 0.')
 
 
+    def newmarkCoefficients(self,dt):
+        '''
+    Calculates the Newmark coefficients used
+    for iteration when calculating the displacements.
+    '''
+        alpha=0.25
+        beta=0.5
+
+        a0=1/(alpha*(dt**2))
+        a1=beta/(alpha*dt)
+        a2=1/(alpha*dt)
+        a3=(1/(2*alpha))-1
+        a4=(beta/alpha)-1
+        a5=(dt/2)*((beta/alpha)-2)
+        a6=dt*(1-beta)
+        a7=beta*dt
+
+        return [a0,a1,a2,a3,a4,a5,a6,a7]
+
+
+    def calcDisplacements(self):
+        '''
+    Calculates displacements of only selected
+    nodes specified in *.sol-file, using modal
+    dynamics.
+
+    self.K_11		- Stiffness matrix of model
+                      modified to exclude DOFs
+                      listed in self.fixedDOFs.
+    self.M_11		- Mass matrix of model
+                      modified to exclude DOFs
+                      listed in self.fixedDOFs.
+    self.fixedDOFs	- List of fixed DOFs.
+    self.mesh.nDOFs	- Total number of DOFs.
+    self.F			- Load vector
+    F_1				- Load vector of known external
+                      forces applied.
+    self.nModes 	- Number of eigenmodes
+    self.X		 	- Eigenvectors excluding DOFs
+                      listed in self.fixedDOFs.
+
+    init_disp		- Initial displacements (set to zero)
+    init_velc		- Initial velocities (also set to zero)
+    q0				- Initial displacements in modal coordinates
+    dq_dt0			- Initial velocities in modal coordinates
+    Q				- Load vector in modal coordinates
+
+    '''
+        L = self.mesh.nDOFs+len(self.MPCs)
+        M = self.mesh.nDOFs+len(self.MPCs)-len(self.fixedDOFs)
+        N = len(self.fixedDOFs)
+        self.nModes = len(self.X[0])
+        evecs_s = sp.csc_matrix(self.X)
+        self.omega = np.sqrt(self.eigenvalues)
+
+        # declare variables
+        F_1 = 0
+        q0 = 0
+        dq_dt0 = 0
+        Q = 0
+
+        # set Newmark coefficients
+        [a0,a1,a2,a3,a4,a5,a6,a7] = self.newmarkCoefficients(self.dt)
+
+        # set damping ratio
+        for damp in self.dampings:
+            if len(self.dampings) > 1:
+                print('\n\tWARNING!!!\n\tMore than one damping specified for solution.')
+                print('\tWill use damping:', self.dampings[damp].name)
+            self.dampRatio = []
+            if self.dampings[damp].type == 'Viscous':
+                self.dampRatio = [self.dampings[damp].dampRatio for i in range(self.nModes)]
+            else:
+                for mode in range(self.nModes):
+                    for freq in range(len(self.dampings[damp].table.frequency)):
+                        if self.eigenfrequencies[mode] < self.dampings[damp].table.frequency[freq]:
+                            self.dampRatio.append(self.dampings[damp].table.dampRatio[freq-1])
+                            break
+                        if freq == len(self.dampings[damp].table.frequency)-1:
+                            self.dampRatio.append(self.dampings[damp].table.dampRatio[freq])
+            break
+
+
+        if self.hasBaseMotion:
+            # modal dynamics with base acceleration
+            A_2 = np.asarray(self.F[self.index11]).reshape(-1)
+            free_dofs = self.index11[:M]
+            free_dof_row = {dof: i for i, dof in enumerate(free_dofs)}
+            index11_pos = {dof: i for i, dof in enumerate(self.index11)}
+
+            # Build enforced base motion as dense (n, N). Column k matches
+            # index11[M+k]; avoid Python .index() and per-sample COO appends.
+            accel = np.asarray(self.accel, dtype=float).reshape(-1)
+            enf_accl = np.zeros((self.n, N))
+            enf_velc = np.zeros((self.n, N))
+            enf_disp = np.zeros((self.n, N))
+            for r in range(M, L):
+                scale = A_2[r]
+                if scale == 0.:
+                    continue
+                col = r - M
+                enf_accl[:, col] = scale * accel
+                enf_dv = cumulative_trapezoid(enf_accl[:, col])
+                enf_velc[1:self.n, col] = enf_dv * self.dt
+                enf_du = cumulative_trapezoid(enf_velc[:, col])
+                enf_disp[1:self.n, col] = enf_du * self.dt
+
+            # Classical modal form (mass-normalized): M_Q ~= I, K_Q ~= diag(w^2)
+            C_Q = np.array([2. * self.dampRatio[i] * self.omega[i] for i in range(self.nModes)])
+            KH_diag = self.omega**2 + a0 + a1 * C_Q
+            inv_KH_diag = 1. / KH_diag
+
+            # Modal participation: FP(t) = -X.T @ m_w2 @ a_enf(t)
+            # Precompute once, then scale by each time sample.
+            PhiT_mw2 = evecs_s.T.dot(self.m_w2)  # (nModes, N)
+            if sp.issparse(PhiT_mw2):
+                PhiT_mw2 = PhiT_mw2.toarray()
+            else:
+                PhiT_mw2 = np.asarray(PhiT_mw2)
+            FP_hist = -PhiT_mw2.dot(enf_accl.T)  # (nModes, n)
+
+            # variables in which to save
+            # the requested results
+            node_maps = self._collectUserNodeMaps()
+            self.displacement = {n: dict(dofs) for n, dofs in node_maps['displacement'].items()}
+            self.velocity = {n: dict(dofs) for n, dofs in node_maps['velocity'].items()}
+            self.acceleration = {n: dict(dofs) for n, dofs in node_maps['acceleration'].items()}
+            self._recordPlotTargets()
+
+            res_dofs = {'displacement': [], 'velocity': [], 'acceleration': []}
+            for result, store in (('displacement', self.displacement),
+                                  ('velocity', self.velocity),
+                                  ('acceleration', self.acceleration)):
+                for node in store:
+                    for gdof in store[node].values():
+                        if gdof not in res_dofs[result]:
+                            res_dofs[result].append(gdof)
+            extra_disp = self._extraDispGdofsForElements()
+            for gdof in extra_disp:
+                if gdof not in res_dofs['displacement']:
+                    res_dofs['displacement'].append(gdof)
+
+            # Pre-extract eigenvector rows for requested free DOFs (dense).
+            X_dense = self.X
+            phi_disp = {dof: X_dense[free_dof_row[dof], :] for dof in res_dofs['displacement'] if dof in free_dof_row}
+            phi_velc = {dof: X_dense[free_dof_row[dof], :] for dof in res_dofs['velocity'] if dof in free_dof_row}
+            phi_accl = {dof: X_dense[free_dof_row[dof], :] for dof in res_dofs['acceleration'] if dof in free_dof_row}
+
+            disp = {dof: np.zeros((self.n, 1)) for dof in phi_disp}
+            velc = {dof: np.zeros((self.n, 1)) for dof in phi_velc}
+            accl = {dof: np.zeros((self.n, 1)) for dof in phi_accl}
+
+            q = np.zeros(self.nModes)
+            qd = np.zeros(self.nModes)
+            qdd = np.zeros(self.nModes)
+
+            n_min1 = self.n - 1
+            for i in range(n_min1):
+                FP = FP_hist[:, i]
+                FH = (a0 * q + a2 * qd + a3 * qdd) + C_Q * (a1 * q + a4 * qd + a5 * qdd) + FP
+                qn = inv_KH_diag * FH
+                qddn = a0 * (qn - q) - a2 * qd - a3 * qdd
+                qdn = qd + a6 * qdd + a7 * qddn
+                q, qd, qdd = qn, qdn, qddn
+
+                for dof, phi in phi_disp.items():
+                    disp[dof][i + 1, 0] = phi.dot(q)
+                for dof, phi in phi_velc.items():
+                    velc[dof][i + 1, 0] = phi.dot(qd)
+                for dof, phi in phi_accl.items():
+                    accl[dof][i + 1, 0] = phi.dot(qdd)
+
+            # Sparse result matrices only for DOFs that were requested.
+            def pack_result_matrix(result_dict):
+                if not result_dict:
+                    return sp.csc_matrix((self.n, M))
+                time_idx = np.arange(self.n, dtype=np.int32)
+                coo_rows, coo_cols, coo_data = [], [], []
+                for dof, series in result_dict.items():
+                    coo_rows.append(time_idx)
+                    coo_cols.append(np.full(self.n, free_dof_row[dof], dtype=np.int32))
+                    coo_data.append(np.asarray(series, dtype=float).reshape(-1))
+                return sp.coo_matrix(
+                    (np.concatenate(coo_data),
+                     (np.concatenate(coo_rows), np.concatenate(coo_cols))),
+                    shape=(self.n, M)).tocsc()
+
+            disp_m = pack_result_matrix(disp)
+            velc_m = pack_result_matrix(velc)
+            accl_m = pack_result_matrix(accl)
+            enf_accl_s = sp.csc_matrix(enf_accl)
+            enf_velc_s = sp.csc_matrix(enf_velc)
+            enf_disp_s = sp.csc_matrix(enf_disp)
+
+            dT = self.T1.dot(enf_disp_s.T) + self.T2.dot(disp_m.T)
+            vT = self.T1.dot(enf_velc_s.T) + self.T2.dot(velc_m.T)
+            aT = self.T1.dot(enf_accl_s.T) + self.T2.dot(accl_m.T)
+
+            ZdT = sp.hstack([dT.T, enf_disp_s]).tocsc()
+            ZvT = sp.hstack([vT.T, enf_velc_s]).tocsc()
+            ZaT = sp.hstack([aT.T, enf_accl_s]).tocsc()
+
+            # save requested results to
+            # solution to be written in
+            # *.out-file
+            self.base_disp = {}
+            self.base_accel = {}
+            node_DOFs = NODE_DOF_NAMES
+            for bound in self.boundaries:
+                for node in self.boundaries[bound].nodeset:
+                    m = 0
+                    for nfs in range(6):
+                        if self.mesh.nodes[node].NFS[nfs] == 1:
+                            self.base_disp[node_DOFs[nfs]] = as1d(ZdT[:, self.index11[M + m]].toarray())
+                            self.base_accel[node_DOFs[nfs]] = as1d(ZaT[:, self.index11[M + m]].toarray())
+                            m += 1
+                    break
+                break
+            for node in self.displacement:
+                for dof in list(self.displacement[node]):
+                    gdof = self.displacement[node][dof]
+                    if gdof not in index11_pos:
+                        continue
+                    col = index11_pos[gdof]
+                    series = as1d(ZdT[:, col].toarray())
+                    if dof in self.base_disp:
+                        series = series - self.base_disp[dof]
+                    self.displacement[node][dof] = series
+            for node in self.velocity:
+                for dof in list(self.velocity[node]):
+                    gdof = self.velocity[node][dof]
+                    if gdof in index11_pos:
+                        self.velocity[node][dof] = as1d(ZvT[:, index11_pos[gdof]].toarray())
+            for node in self.acceleration:
+                for dof in list(self.acceleration[node]):
+                    gdof = self.acceleration[node][dof]
+                    if gdof in index11_pos:
+                        self.acceleration[node][dof] = as1d(ZaT[:, index11_pos[gdof]].toarray())
+            # include base motion acceleration in results
+            self.acceleration[0] = {}
+            for dof in self.base_accel:
+                self.acceleration[0][dof] = self.base_accel[dof]
+
+            u_by_gdof = {}
+            gdof_to_name = {}
+            for eid in set(self._requestedElements('stress')) | set(self._requestedElements('strain')):
+                elm = self.mesh.elements.get(eid)
+                if elm is None:
+                    continue
+                for node_obj in elm.nodes:
+                    for dof_name, gdof in self._nodeDofGdofs(node_obj.number).items():
+                        gdof_to_name[gdof] = dof_name
+            for gdof in res_dofs['displacement']:
+                if gdof not in index11_pos:
+                    continue
+                series = as1d(ZdT[:, index11_pos[gdof]].toarray())
+                dof_name = gdof_to_name.get(gdof)
+                if dof_name in self.base_disp:
+                    series = series - self.base_disp[dof_name]
+                u_by_gdof[gdof] = series
+            self._recoverElementHistories(u_by_gdof, self.n, complex_u=False)
+
+
+        else:
+            # modal dynamics with dynamic load
+            # applied somewhere other than base
+            F_1 = self.F[self.index11[:M]]
+            row = []
+            col = []
+            data = []
+            for r in range(M):
+                for c in range(self.n):
+                    if F_1[r][0] != 0.:
+                        row.append(r)
+                        col.append(c)
+                        data.append(F_1[r][0]*self.force[c])
+            F_1 = sp.coo_matrix((np.array(data),(np.array(row),np.array(col))),shape=(M,self.n))
+            F_1 = F_1.tocsc()
+
+            init_disp, init_velc = self.buildInitialState(M)
+
+            q0 = evecs_s.T.dot(self.M_11).dot(init_disp)
+            dq_dt0 = evecs_s.T.dot(self.M_11).dot(init_velc)
+            Q = evecs_s.T.dot(F_1)
+
+            ksi = []
+            d = []
+            KH = []
+            FH = []
+            for i in range(self.nModes):
+                ksi.append(self.dampRatio[i])
+                d.append(2.*ksi[i]*self.omega[i])
+                KH.append(self.omega[i]**2 + a0 + a1*2.*ksi[i]*self.omega[i])
+                FH.append(0.)
+
+            q = []
+            dq_dt = []
+            d2q_dt2 = []
+            if self.hasBaseMotion:
+                for i in range(self.nModes):
+                    q.append([])
+                    q[i].append(0.)
+                    dq_dt.append([])
+                    dq_dt[i].append(0.)
+                    d2q_dt2.append([])
+                    d2q_dt2[i].append(0.)
+            else:
+                for i in range(self.nModes):
+                    q.append([])
+                    q[i].append(q0[i][0])
+                    dq_dt.append([])
+                    dq_dt[i].append(dq_dt0[i][0])
+                    d2q_dt2.append([])
+                    d2q_dt2[i].append(0.)
+
+            for j in range(1,self.n):
+                for i in range(self.nModes):
+                    V1 = a1*q[i][j-1] + a4*dq_dt[i][j-1] + a5*d2q_dt2[i][j-1]
+                    V2 = a0*q[i][j-1] + a2*dq_dt[i][j-1] + a3*d2q_dt2[i][j-1]
+
+                    CV = d[i]*V1
+                    FH[i] = Q[i,j] + V2 + CV
+
+                    q[i].append(FH[i]/KH[i])
+                    d2q_dt2[i].append(a0*(q[i][j]-q[i][j-1])-a2*dq_dt[i][j-1]-a3*d2q_dt2[i][j-1])
+                    dq_dt[i].append(dq_dt[i][j-1]+a6*d2q_dt2[i][j-1]+a7*d2q_dt2[i][j])
+
+
+            # save the requested results
+            node_maps = self._collectUserNodeMaps()
+            self.displacement = {}
+            self.velocity = {}
+            self.acceleration = {}
+            self._recordPlotTargets()
+            q_arr = np.asarray(q)
+            qd_arr = np.asarray(dq_dt)
+            qdd_arr = np.asarray(d2q_dt2)
+
+            def modal_series(gdof, modal_hist):
+                if gdof >= len(self.eigenvectors):
+                    return np.zeros(self.n)
+                return as1d(self.eigenvectors[gdof].dot(modal_hist))
+
+            for node, dofs in node_maps['displacement'].items():
+                self.displacement[node] = {}
+                for dof, gdof in dofs.items():
+                    self.displacement[node][dof] = modal_series(gdof, q_arr)
+            for node, dofs in node_maps['velocity'].items():
+                self.velocity[node] = {}
+                for dof, gdof in dofs.items():
+                    self.velocity[node][dof] = modal_series(gdof, qd_arr)
+            for node, dofs in node_maps['acceleration'].items():
+                self.acceleration[node] = {}
+                for dof, gdof in dofs.items():
+                    self.acceleration[node][dof] = modal_series(gdof, qdd_arr)
+
+            u_by_gdof = {}
+            for gdof in self._extraDispGdofsForElements():
+                u_by_gdof[gdof] = modal_series(gdof, q_arr)
+            # User-requested displacement nodes are also available
+            for node, dofs in self.displacement.items():
+                for dof, series in dofs.items():
+                    gdof = node_maps['displacement'][node][dof]
+                    u_by_gdof[gdof] = series
+            self._recoverElementHistories(u_by_gdof, self.n, complex_u=False)
+
+        # delete some matrices so the *.out-file
+        # doesn't become unneccesarily big
+        if hasattr(self,'T1'):
+            del self.T1
+        if hasattr(self,'T2'):
+            del self.T2
+        if hasattr(self,'m_ww'):
+            del self.m_ww
+        if hasattr(self,'m_w2'):
+            del self.m_w2
+        if hasattr(self,'k_ww'):
+            del self.k_ww
+
+
+    def exportToCSV(self,filename):
+        '''
+    Writes requested results to *.csv-file.
+    '''
+        text_nodes = {res: set() for res in HISTORY_NODE_RESULTS}
+        text_elements = {res: set() for res in HISTORY_ELEMENT_RESULTS}
+        has_text = False
+        for result in HISTORY_NODE_RESULTS:
+            if result in self.results and 'text' in self.results[result]:
+                ns = self.results[result]['text']
+                if ns in self.nodesets:
+                    text_nodes[result] = set(self.nodesets[ns])
+                    has_text = True
+        for result in HISTORY_ELEMENT_RESULTS:
+            if result in self.results and 'text' in self.results[result]:
+                es = self.results[result]['text']
+                if es in self.elementsets:
+                    text_elements[result] = set(self.elementsets[es])
+                    has_text = True
+        write_node0 = getattr(self, 'hasBaseMotion', False) and 0 in getattr(self, 'acceleration', {})
+
+        if not has_text:
+            return
+
+        columns = []  # (header, array)
+        for result in HISTORY_NODE_RESULTS:
+            store = getattr(self, result, {})
+            for node in store:
+                if node in text_nodes[result] or (result == 'acceleration' and node == 0 and write_node0):
+                    for dof in store[node]:
+                        columns.append(('%s_node_%s_%s' % (result, node, dof),
+                                        as1d(store[node][dof])))
+        for result in HISTORY_ELEMENT_RESULTS:
+            store = getattr(self, result, {})
+            for eid in store:
+                if eid in text_elements[result]:
+                    for key in store[eid]:
+                        columns.append(('%s_elem_%s_%s' % (result, eid, key),
+                                        as1d(store[eid][key])))
+
+        if not columns:
+            return
+        if os.path.exists(filename+'.csv'):
+            print('\n\tOverwriting '+filename+'.csv')
+        with open(filename+'.csv', 'w') as fobj:
+            fobj.write('time')
+            for header, _series in columns:
+                fobj.write(','+header)
+            fobj.write('\n')
+            for n in range(self.n):
+                fobj.write(str(self.t[n]))
+                for _header, series in columns:
+                    val = series[n] if n < len(series) else 0.0
+                    fobj.write(','+str(val))
+                fobj.write('\n')
+
+
+
+
+
+def _biasedInteriorFrequencies(f1, f2, n_interior, bias):
+    '''
+    n_interior sample frequencies strictly between f1 and f2.
+    Nastran FREQ3 / CalculiX / Abaqus cluster map: p>1 packs toward
+    the interval ends (the bounding eigenfrequencies). p=1 is uniform.
+    f^k = 1/2 (f1+f2) + 1/2 (f2-f1) |y|^(1/p) sign(y)
+    y = -1 + 2 (k-1)/(n-1),  k = 1..n  (endpoints included in n = n_interior+2)
+    '''
+    if n_interior <= 0 or f2 <= f1:
+        return []
+    n = n_interior + 2
+    p = float(bias)
+    out = []
+    for k in range(2, n):
+        y = -1.0 + 2.0 * (k - 1) / float(n - 1)
+        ay = abs(y) ** (1.0 / p)
+        s = 1.0 if y >= 0.0 else -1.0
+        out.append(0.5 * (f1 + f2) + 0.5 * (f2 - f1) * ay * s)
+    return out
+
+
+def _anchorsForFrequencyGrid(fmin, fmax, eigenfrequencies):
+    fmin = float(fmin)
+    fmax = float(fmax)
+    if fmax < fmin:
+        fmin, fmax = fmax, fmin
+    span = max(abs(fmax), abs(fmin), 1.0)
+    tol = 1e-12 * span
+    anchors = [fmin]
+    eigs = []
+    for f in sorted(float(x) for x in (eigenfrequencies or [])):
+        if fmin + tol < f < fmax - tol:
+            if f - anchors[-1] > tol:
+                anchors.append(f)
+                eigs.append(f)
+    if fmax - anchors[-1] > tol:
+        anchors.append(fmax)
+    else:
+        anchors[-1] = fmax
+    return fmin, fmax, anchors, eigs, tol
+
+
+def _intervalInteriorCounts(n_intervals, extras, widths):
+    '''Spread extras across intervals by width (largest-remainder).'''
+    counts = [0] * n_intervals
+    if n_intervals <= 0 or extras <= 0:
+        return counts
+    total_w = float(sum(max(w, 0.0) for w in widths))
+    if total_w <= 0.0:
+        base = extras // n_intervals
+        rem = extras % n_intervals
+        counts = [base] * n_intervals
+        for i in range(rem):
+            counts[i] += 1
+        return counts
+    raw = [extras * max(w, 0.0) / total_w for w in widths]
+    counts = [int(x) for x in raw]
+    rem = extras - sum(counts)
+    order = sorted(
+        range(n_intervals),
+        key=lambda i: (raw[i] - counts[i], widths[i]),
+        reverse=True)
+    for i in order[:rem]:
+        counts[i] += 1
+    return counts
+
+
+def biasedFrequencyGrid(fmin, fmax, n_points, bias, eigenfrequencies):
+    '''
+    SteadyState frequency samples (Hz).
+
+    Always includes fmin, fmax and every eigenfrequency in (fmin, fmax).
+    Requested n_points is a total; raised to (m + 2) if needed.
+
+    Extra points are placed in every inter-modal interval using the Nastran
+    FREQ3 cluster map, in log-frequency when fmin > 0 (the FRF plots are
+    log-x). bias>1 packs samples toward the eigenfrequencies; bias=1 is
+    equally spaced in log(f) (or in Hz if fmin<=0). Wider (log) gaps get
+    more of the extra points so the curve between resonances stays smooth.
+    '''
+    n_req = int(n_points)
+    if n_req < 2:
+        n_req = 20
+    p = float(bias)
+    if p < 1.0:
+        p = 3.0
+
+    fmin, fmax, anchors, eigs, tol = _anchorsForFrequencyGrid(
+        fmin, fmax, eigenfrequencies)
+    n_min = len(anchors)
+    n_total = max(n_req, n_min)
+    n_intervals = len(anchors) - 1
+    extras = n_total - n_min
+
+    use_log = anchors[0] > 0.0
+    if use_log:
+        coords = [np.log(a) for a in anchors]
+    else:
+        coords = list(anchors)
+    widths = [coords[i + 1] - coords[i] for i in range(n_intervals)]
+    counts = _intervalInteriorCounts(n_intervals, extras, widths)
+
+    freqs = []
+    for i in range(n_intervals):
+        freqs.append(anchors[i])
+        interiors = _biasedInteriorFrequencies(coords[i], coords[i + 1], counts[i], p)
+        if use_log:
+            interiors = [float(np.exp(u)) for u in interiors]
+        freqs.extend(interiors)
+    freqs.append(anchors[-1])
+    return np.asarray(freqs, dtype=float), n_req, n_min, p
+
+
+class SteadyState(HistoryResultMixin, Eigenmodes):
+    '''
+Frequency-domain modal FRF (steady harmonic response).
+Reuses Eigenmodes / *.mod; does not re-solve the eigenproblem.
+Supports Force / ForceConcentrated / Torque amplitudes, or
+harmonic base Acceleration via m_w2 from the modes package.
+'''
+    def __init__(self, name, mesh):
+        super(SteadyState, self).__init__(name, mesh)
+        self.type = 'SteadyState'
+        self.hasBaseMotion = False
+        self.modesFromModFile = False
+        self.frequency_sweep = None  # dict fmin, fmax, n, bias
+
+
+    def calcEigenvalues(self):
+        raise RuntimeError(
+            'SteadyState does not compute eigenmodes. '
+            'Run an Eigenmodes solution in the same *.sol first, '
+            'or set EIGENSOL to an Eigenmodes *.sol that produced a *.mod file.')
+
+
+    def applyModesPackage(self, pkg, n_modes=None):
+        if n_modes is None and 'modeshapes' in self.results:
+            n_modes = self.results['modeshapes']
+        return applyModPackage(self, pkg, n_modes=n_modes)
+
+
+    def assembleLoadVector(self):
+        '''Assemble spatial force or base-acceleration amplitude (no time table).'''
+        self.F = np.zeros((self.mesh.nDOFs + len(self.MPCs), 1))
+        for j in self.loads:
+            if self.loads[j].type == 'Acceleration':
+                self.hasBaseMotion = True
+                self.loads[j].calcDegreeOfFreedomForces(
+                    self.mesh.nDOFs, self.mesh.NFMT, self.mesh.nodes)
+            elif self.loads[j].type in ('Force', 'ForceConcentrated', 'ForceDynamic'):
+                self.loads[j].calcDegreeOfFreedomForces(
+                    self.mesh.nDOFs, self.mesh.NFMT, self.mesh.nodes)
+            elif self.loads[j].type == 'Torque':
+                self.loads[j].calcDegreeOfFreedomForces(
+                    self.mesh.nDOFs, self.mesh.NFMT, self.mesh.nodes)
+            else:
+                print('\n\tUNKNOWN LOAD TYPE FOR STEADYSTATE:', self.loads[j].type)
+                continue
+            for k in range(self.mesh.nDOFs):
+                self.F[k] += self.loads[j].F[k]
+
+
+    def _modalDampingRatios(self):
+        '''Build per-mode damping ratios from DAMPINGS (Viscous or Frequency).'''
+        self.dampRatio = [0.0] * self.nModes
+        if not self.dampings:
+            print('\n\tWARNING: SteadyState has no DAMPINGS; using zeta=0 for all modes.')
+            return
+        for damp in self.dampings:
+            if len(self.dampings) > 1:
+                print('\n\tWARNING!!!\n\tMore than one damping specified for solution.')
+                print('\tWill use damping:', self.dampings[damp].name)
+            self.dampRatio = []
+            if self.dampings[damp].type == 'Viscous':
+                self.dampRatio = [self.dampings[damp].dampRatio for _ in range(self.nModes)]
+            else:
+                for mode in range(self.nModes):
+                    for freq in range(len(self.dampings[damp].table.frequency)):
+                        if self.eigenfrequencies[mode] < self.dampings[damp].table.frequency[freq]:
+                            self.dampRatio.append(self.dampings[damp].table.dampRatio[freq - 1])
+                            break
+                        if freq == len(self.dampings[damp].table.frequency) - 1:
+                            self.dampRatio.append(self.dampings[damp].table.dampRatio[freq])
+            break
+
+
+    def _resultDofMaps(self):
+        '''Build requested node/DOF maps for displacement, velocity, acceleration.'''
+        return self._collectUserNodeMaps()
+
+
+    def calcFRF(self):
+        '''
+        Frequency-domain modal FRF sweep.
+        q_i(w) = Q_i / (w_i^2 - w^2 + 2 i zeta_i w_i w)
+        '''
+        if not self.frequency_sweep:
+            raise RuntimeError('SteadyState requires FREQUENCY, fmin, fmax [, n, bias]')
+
+        L = self.mesh.nDOFs + len(self.MPCs)
+        M = L - len(self.fixedDOFs)
+        N = len(self.fixedDOFs)
+        self.nModes = len(self.X[0])
+        self.omega = np.sqrt(np.asarray(self.eigenvalues, dtype=float))
+        self._modalDampingRatios()
+
+        fmin = float(self.frequency_sweep['fmin'])
+        fmax = float(self.frequency_sweep['fmax'])
+        n_req = int(self.frequency_sweep.get('n', 20))
+        bias = float(self.frequency_sweep.get('bias', 3.0))
+        if fmax < fmin:
+            raise RuntimeError('Invalid FREQUENCY range: fmin=%s fmax=%s' % (fmin, fmax))
+        self.f, n_req, n_min, bias = biasedFrequencyGrid(
+            fmin, fmax, n_req, bias, getattr(self, 'eigenfrequencies', []))
+        self.n = len(self.f)
+        self.frequency_sweep['n'] = n_req
+        self.frequency_sweep['bias'] = bias
+        eigs_all = getattr(self, 'eigenfrequencies', []) or []
+        m_eigs = sum(1 for fv in eigs_all if fmin < float(fv) < fmax)
+        print('\tFrequency sweep: %.6g – %.6g Hz, %d points (requested %d, bias=%.4g)' %
+              (fmin, fmax, self.n, n_req, bias))
+        print('\tEigenfrequencies in range: %d (minimum %d sample points)' %
+              (m_eigs, n_min))
+        w = 2.0 * np.pi * self.f
+
+        X = np.asarray(self.X, dtype=float)
+        evecs_s = sp.csc_matrix(X)
+
+        # Modal force amplitude Q (nModes,)
+        if self.hasBaseMotion:
+            if getattr(self, 'm_w2', None) is None:
+                raise RuntimeError('Base-motion SteadyState needs m_w2 from *.mod')
+            A_2 = np.asarray(self.F[self.index11]).reshape(-1)
+            A_enf = np.zeros(N, dtype=float)
+            for r in range(M, L):
+                A_enf[r - M] = A_2[r]
+            PhiT_mw2 = evecs_s.T.dot(self.m_w2)
+            if sp.issparse(PhiT_mw2):
+                PhiT_mw2 = PhiT_mw2.toarray()
+            else:
+                PhiT_mw2 = np.asarray(PhiT_mw2)
+            Q = -PhiT_mw2.dot(A_enf)  # (nModes,)
+            self._A_enf = A_enf
+        else:
+            F_1 = np.asarray(self.F[self.index11[:M]]).reshape(-1)
+            Q = np.asarray(evecs_s.T.dot(F_1)).reshape(-1)
+            self._A_enf = None
+
+        zeta = np.asarray(self.dampRatio, dtype=float)
+        wi = self.omega
+        # denom[i,k] for mode i, freq k
+        # wi^2 - w^2 + 2i zeta wi w
+        w2 = w ** 2
+        denom = (wi[:, None] ** 2) - w2[None, :] + 1j * (2.0 * zeta[:, None] * wi[:, None] * w[None, :])
+        # Avoid divide-by-zero at exactly wi==0 and w==0
+        denom = np.where(np.abs(denom) < 1e-30, 1e-30 + 0j, denom)
+        q = Q[:, None] / denom  # (nModes, nFreq)
+
+        # Relative free-DOF response U_rel = X @ q  -> (nFree, nFreq)
+        U_rel = X.dot(q)
+        V_rel = 1j * w[None, :] * U_rel
+        A_rel = -(w[None, :] ** 2) * U_rel
+
+        if self.hasBaseMotion and N > 0 and hasattr(self, 'T1') and self.T1 is not None:
+            # Absolute free DOFs: u = T1 u_enf + T2 u_rel, a = T1 A_enf + T2 a_rel
+            # Harmonic: A_enf = -w^2 U_enf => U_enf = -A_enf / w^2 (w=0 -> 0)
+            U_enf = np.zeros((N, self.n), dtype=complex)
+            for k in range(self.n):
+                if abs(w[k]) > 1e-12:
+                    U_enf[:, k] = -self._A_enf / (w[k] ** 2)
+            T1 = self.T1
+            T2 = self.T2
+            if sp.issparse(T1):
+                U_abs = T1.dot(U_enf) + T2.dot(U_rel)
+                A_abs = T1.dot(np.tile(self._A_enf.reshape(-1, 1), (1, self.n))) + T2.dot(A_rel)
+            else:
+                U_abs = np.asarray(T1).dot(U_enf) + np.asarray(T2).dot(U_rel)
+                A_abs = np.asarray(T1).dot(np.tile(self._A_enf.reshape(-1, 1), (1, self.n))) + np.asarray(T2).dot(A_rel)
+            V_abs = 1j * w[None, :] * U_abs
+            # Relative displacement for reporting (like ModalDynamic)
+            U_report = U_rel
+            V_report = V_rel
+            A_report = A_abs
+        else:
+            U_report = U_rel
+            V_report = V_rel
+            A_report = A_rel
+
+        # Map free-DOF rows
+        free_dofs = self.index11[:M]
+        free_row = {dof: i for i, dof in enumerate(free_dofs)}
+
+        maps = self._resultDofMaps()
+        self.displacement = {}
+        self.velocity = {}
+        self.acceleration = {}
+        self._recordPlotTargets()
+
+        self._storeComplexNodeMap(self.displacement, maps['displacement'], U_report, free_row)
+        self._storeComplexNodeMap(self.velocity, maps['velocity'], V_report, free_row)
+        self._storeComplexNodeMap(self.acceleration, maps['acceleration'], A_report, free_row)
+
+        # Base accel reference channel (node 0) for base-motion FRF
+        if self.hasBaseMotion and self._A_enf is not None:
+            self.acceleration[0] = {}
+            for bound in self.boundaries:
+                for node in self.boundaries[bound].nodeset:
+                    m = 0
+                    for nfs in range(6):
+                        if self.mesh.nodes[node].NFS[nfs] == 1:
+                            if m < N:
+                                amp = float(self._A_enf[m])
+                                c = np.full(self.n, amp, dtype=complex)
+                                self.acceleration[0][NODE_DOF_NAMES[nfs]] = complexParts(c)
+                            m += 1
+                    break
+                break
+
+        u_by_gdof = {}
+        for gdof in self._extraDispGdofsForElements():
+            if gdof in free_row:
+                u_by_gdof[gdof] = np.asarray(U_report[free_row[gdof], :]).reshape(-1)
+        self._recoverElementHistories(u_by_gdof, self.n, complex_u=True)
+
+
+    def writeResults(self, filename):
+        '''Append a short SteadyState FRF summary to *.res.'''
+        try:
+            fobj = open(filename + '.res', 'a')
+        except OSError:
+            print('WARNING: problem writing to solution file...')
+            return
+        fobj.write('\n\t\tSteadyState FRF: %s\n' % self.name)
+        fobj.write('\t\tModes used: %d\n' % getattr(self, 'nModes', 0))
+        if self.frequency_sweep:
+            fobj.write('\t\tFrequency: %.6g – %.6g Hz, %d points, bias=%.4g\n' % (
+                self.frequency_sweep['fmin'], self.frequency_sweep['fmax'],
+                getattr(self, 'n', 0), self.frequency_sweep.get('bias', 3.0)))
+        fobj.write('\t\tBase motion: %s\n\n' % ('yes' if self.hasBaseMotion else 'no'))
+        fobj.close()
+
+
+    def exportToCSV(self, filename):
+        '''Write FRF REAL/IMAG/MAGN/PHASE columns vs frequency to *.csv.'''
+        text_nodes = {res: set() for res in HISTORY_NODE_RESULTS}
+        text_elements = {res: set() for res in HISTORY_ELEMENT_RESULTS}
+        has_text = False
+        for result in HISTORY_NODE_RESULTS:
+            if result in self.results and 'text' in self.results[result]:
+                ns = self.results[result]['text']
+                if ns in self.nodesets:
+                    text_nodes[result] = set(self.nodesets[ns])
+                    has_text = True
+        for result in HISTORY_ELEMENT_RESULTS:
+            if result in self.results and 'text' in self.results[result]:
+                es = self.results[result]['text']
+                if es in self.elementsets:
+                    text_elements[result] = set(self.elementsets[es])
+                    has_text = True
+        write_node0 = getattr(self, 'hasBaseMotion', False) and 0 in getattr(self, 'acceleration', {})
+        if not has_text:
+            return
+
+        part_keys = ('REAL', 'IMAG', 'MAGN', 'PHASE')
+        columns = []
+        for result in HISTORY_NODE_RESULTS:
+            store = getattr(self, result, {})
+            for node in store:
+                if node in text_nodes[result] or (result == 'acceleration' and node == 0 and write_node0):
+                    for dof in store[node]:
+                        data = store[node][dof]
+                        for part in part_keys:
+                            if part in data:
+                                columns.append(('%s_node_%s_%s_%s' % (result, node, dof, part),
+                                                as1d(data[part])))
+        for result in HISTORY_ELEMENT_RESULTS:
+            store = getattr(self, result, {})
+            for eid in store:
+                if eid in text_elements[result]:
+                    for key in store[eid]:
+                        data = store[eid][key]
+                        for part in part_keys:
+                            if part in data:
+                                columns.append(('%s_elem_%s_%s_%s' % (result, eid, key, part),
+                                                as1d(data[part])))
+
+        if not columns:
+            return
+        if os.path.exists(filename + '.csv'):
+            print('\n\tOverwriting ' + filename + '.csv')
+        with open(filename + '.csv', 'w') as fobj:
+            fobj.write('freq')
+            for header, _series in columns:
+                fobj.write(',' + header)
+            fobj.write('\n')
+            for n in range(self.n):
+                fobj.write(str(self.f[n]))
+                for _header, series in columns:
+                    val = series[n] if n < len(series) else 0.0
+                    fobj.write(',' + str(val))
+                fobj.write('\n')
 
 

@@ -12,6 +12,7 @@
 
 import numpy as np
 from math import sqrt
+from beamstress import computeBeamStressStrain
 
 
 
@@ -19,559 +20,549 @@ from math import sqrt
 
 
 class GaussQuad(object):
-	'''
+    '''
 Gauss integration rules listed for easy
 access to individual element integration
 - quad for quad and hex elements
 - tri for triangle elements
 - tet for tetrahedral elements
 '''
-	def __init__(self):
-		self.quad_p1 = [[0.0,2.0],]
-		self.quad_p2 = [[-0.5773502691896258, 1.0], [0.5773502691896258, 1.0]]
-		self.quad_p3 = [[-0.7745966692414834, 0.5555555555555556],
-						[0.0, 0.8888888888888888],
-						[0.7745966692414834, 0.5555555555555556]]
-		self.quad_p4 = [[-0.8611363115940526, 0.34785484513745385],
-			 			[-0.3399810435848563, 0.65214515486254610],
-			 			[ 0.3399810435848563, 0.65214515486254610],
-			 			[ 0.8611363115940526, 0.34785484513745385]]
-		self.tri_p3 = [[0.666666667, 0.166666667, 0.166666667],
-					   [0.166666667, 0.666666667, 0.166666667],
-					   [0.166666667, 0.166666667, 0.666666667],
-					    0.333333333]
-		self.tet_p4 = [[0.585410196624968, 0.138196601125011, 0.138196601125011, 0.138196601125011],
-					   [0.138196601125011, 0.585410196624968, 0.138196601125011, 0.138196601125011],
-					   [0.138196601125011, 0.138196601125011, 0.585410196624968, 0.138196601125011],
-					   [0.138196601125011, 0.138196601125011, 0.138196601125011, 0.585410196624968], 
-					    0.25]
+    def __init__(self):
+        self.quad_p1 = [[0.0,2.0],]
+        self.quad_p2 = [[-0.5773502691896258, 1.0], [0.5773502691896258, 1.0]]
+        self.quad_p3 = [[-0.7745966692414834, 0.5555555555555556],
+                        [0.0, 0.8888888888888888],
+                        [0.7745966692414834, 0.5555555555555556]]
+        self.quad_p4 = [[-0.8611363115940526, 0.34785484513745385],
+                        [-0.3399810435848563, 0.65214515486254610],
+                        [ 0.3399810435848563, 0.65214515486254610],
+                        [ 0.8611363115940526, 0.34785484513745385]]
+        self.tri_p3 = [[0.666666667, 0.166666667, 0.166666667],
+                       [0.166666667, 0.666666667, 0.166666667],
+                       [0.166666667, 0.166666667, 0.666666667],
+                        0.333333333]
+        self.tet_p4 = [[0.585410196624968, 0.138196601125011, 0.138196601125011, 0.138196601125011],
+                       [0.138196601125011, 0.585410196624968, 0.138196601125011, 0.138196601125011],
+                       [0.138196601125011, 0.138196601125011, 0.585410196624968, 0.138196601125011],
+                       [0.138196601125011, 0.138196601125011, 0.138196601125011, 0.585410196624968], 
+                        0.25]
 
 
 
 
 
 class Element(object):
-	'''
+    '''
 Base class for all elements. Contains elements number,
 section properties and nodes listed in an array.
 '''
-	def __init__(self,number,sect,nodes):
-		self.number = number
-		self.section = sect
-		self.nodes = nodes
-		self.solutions = {}
+    def __init__(self,number,sect,nodes):
+        self.number = number
+        self.section = sect
+        self.nodes = nodes
+        self.solutions = {}
 
 
-	def elementFreedomTable(self,NFAT,NFMT):
-		'''
-	Create element freedom table for mapping element
-	stiffness (or mass) matrix into global stiffness
-	(or mass) matrix.
-	self.EFT		- element freedom table
-	self.EFS		- element freedom signature
-	self.nodes.NFS	- node freedom signature
-	NFMT			- nodes freedom map table
-	'''
-		nodeNum = len(self.nodes)
-		self.EFT = []
-		for j in range(nodeNum):
-			n = 0
-			for k in range(6):
-				if NFAT[self.nodes[j].number][k] == 1:
-					if self.EFS[j][k] == 1:
-						self.EFT.append(NFMT[self.nodes[j].number]+n)
-					n += 1
+    def elementFreedomTable(self,NFAT,NFMT):
+        '''
+    Create element freedom table for mapping element
+    stiffness (or mass) matrix into global stiffness
+    (or mass) matrix.
+    self.EFT		- element freedom table
+    self.EFS		- element freedom signature
+    self.nodes.NFS	- node freedom signature
+    NFMT			- nodes freedom map table
+    '''
+        nodeNum = len(self.nodes)
+        self.EFT = []
+        for j in range(nodeNum):
+            n = 0
+            for k in range(6):
+                if NFAT[self.nodes[j].number][k] == 1:
+                    if self.EFS[j][k] == 1:
+                        self.EFT.append(NFMT[self.nodes[j].number]+n)
+                    n += 1
 
 
 
 
 
 class MASS1N2D(Element):
-	'''
+    '''
 Class for 1 node point arbitrary mass element.
 Has between 1 and 6 active degrees of freedom.
 '''
-	def __init__(self,number,sect,nodes):
-		super(MASS1N2D,self).__init__(number,sect,nodes)
-		self.EFS = [[1,1,0,0,0,1],]*1
-		self.nodeFreedomSignature()
-		self.type = 'MASS1N2D'
+    def __init__(self,number,sect,nodes):
+        super(MASS1N2D,self).__init__(number,sect,nodes)
+        self.EFS = [[1,1,0,0,0,1],]*1
+        self.nodeFreedomSignature()
+        self.type = 'MASS1N2D'
 
 
-	def nodeFreedomSignature(self):
-		'''
-	Update node freedom signature for nodes in element.
-	'''
-		for i in range(len(self.nodes)):
-			if self.nodes[i].NFS[0] == 0:
-				self.nodes[i].NFS[0] = 1
-			if self.nodes[i].NFS[1] == 0:
-				self.nodes[i].NFS[1] = 1
-			if self.nodes[i].NFS[5] == 0:
-				self.nodes[i].NFS[5] = 1
+    def nodeFreedomSignature(self):
+        '''
+    Update node freedom signature for nodes in element.
+    '''
+        for i in range(len(self.nodes)):
+            if self.nodes[i].NFS[0] == 0:
+                self.nodes[i].NFS[0] = 1
+            if self.nodes[i].NFS[1] == 0:
+                self.nodes[i].NFS[1] = 1
+            if self.nodes[i].NFS[5] == 0:
+                self.nodes[i].NFS[5] = 1
 
 
-	def calcStiffnessMatrix(self):
-		'''
-	Calculate the element stiffness matrix.
-	'''
-		self.K = np.zeros((3,3))
+    def calcStiffnessMatrix(self):
+        '''
+    Calculate the element stiffness matrix.
+    '''
+        self.K = np.zeros((3,3))
 
 
-	def calcMassMatrix(self):
-		'''
-	Calculate the element mass matrix using the
-	lumped mass matrix method.
-	'''
-		self.M = np.array([[self.section.mass[0], 0., 0.],
-							   [0., self.section.mass[1], 0.],
-							   [0., 0., self.section.mass[5]]])
+    def calcMassMatrix(self):
+        '''
+    Calculate the element mass matrix using the
+    lumped mass matrix method.
+    '''
+        self.M = np.array([[self.section.mass[0], 0., 0.],
+                               [0., self.section.mass[1], 0.],
+                               [0., 0., self.section.mass[5]]])
 
 
 
 
 
 class MASS1N(Element):
-	'''
+    '''
 Class for 1 node point arbitrary mass element.
 Has between 1 and 6 active degrees of freedom.
 '''
-	def __init__(self,number,sect,nodes):
-		super(MASS1N,self).__init__(number,sect,nodes)
-		self.EFS = [[1,1,1,1,1,1],]*1
-		self.nodeFreedomSignature()
-		self.type = 'MASS1N'
+    def __init__(self,number,sect,nodes):
+        super(MASS1N,self).__init__(number,sect,nodes)
+        self.EFS = [[1,1,1,1,1,1],]*1
+        self.nodeFreedomSignature()
+        self.type = 'MASS1N'
 
 
-	def nodeFreedomSignature(self):
-		'''
-	Update node freedom signature for nodes in element.
-	'''
-		for i in range(len(self.nodes)):
-			if self.nodes[i].NFS[0] == 0:
-				self.nodes[i].NFS[0] = 1
-			if self.nodes[i].NFS[1] == 0:
-				self.nodes[i].NFS[1] = 1
-			if self.nodes[i].NFS[2] == 0:
-				self.nodes[i].NFS[2] = 1
-			if self.nodes[i].NFS[3] == 0:
-				self.nodes[i].NFS[3] = 1
-			if self.nodes[i].NFS[4] == 0:
-				self.nodes[i].NFS[4] = 1
-			if self.nodes[i].NFS[5] == 0:
-				self.nodes[i].NFS[5] = 1
+    def nodeFreedomSignature(self):
+        '''
+    Update node freedom signature for nodes in element.
+    '''
+        for i in range(len(self.nodes)):
+            if self.nodes[i].NFS[0] == 0:
+                self.nodes[i].NFS[0] = 1
+            if self.nodes[i].NFS[1] == 0:
+                self.nodes[i].NFS[1] = 1
+            if self.nodes[i].NFS[2] == 0:
+                self.nodes[i].NFS[2] = 1
+            if self.nodes[i].NFS[3] == 0:
+                self.nodes[i].NFS[3] = 1
+            if self.nodes[i].NFS[4] == 0:
+                self.nodes[i].NFS[4] = 1
+            if self.nodes[i].NFS[5] == 0:
+                self.nodes[i].NFS[5] = 1
 
 
-	def calcStiffnessMatrix(self):
-		'''
-	Calculate the element stiffness matrix.
-	'''
-		self.K = np.zeros((6,6))
+    def calcStiffnessMatrix(self):
+        '''
+    Calculate the element stiffness matrix.
+    '''
+        self.K = np.zeros((6,6))
 
 
-	def calcMassMatrix(self):
-		'''
-	Calculate the element mass matrix using the
-	lumped mass matrix method.
-	'''
-		self.M = np.array([[self.section.mass[0], 0., 0., 0., 0., 0.],
-						   [0., self.section.mass[1], 0., 0., 0., 0.],
-						   [0., 0., self.section.mass[2], 0., 0., 0.],
-						   [0., 0., 0., self.section.mass[3], 0., 0.],
-						   [0., 0., 0., 0., self.section.mass[4], 0.],
-						   [0., 0., 0., 0., 0., self.section.mass[5]]])
+    def calcMassMatrix(self):
+        '''
+    Calculate the element mass matrix using the
+    lumped mass matrix method.
+    '''
+        self.M = np.array([[self.section.mass[0], 0., 0., 0., 0., 0.],
+                           [0., self.section.mass[1], 0., 0., 0., 0.],
+                           [0., 0., self.section.mass[2], 0., 0., 0.],
+                           [0., 0., 0., self.section.mass[3], 0., 0.],
+                           [0., 0., 0., 0., self.section.mass[4], 0.],
+                           [0., 0., 0., 0., 0., self.section.mass[5]]])
 
 
-	def calcStrain(self,u,calcStrain,calcStress,sol):
-		'''
-	Calculate the element stress and/or strain.
-	'''
-		self.strain = 0.
+    def calcStrain(self,u,calcStrain,calcStress,sol):
+        '''
+    Calculate the element stress and/or strain.
+    '''
+        self.strain = 0.
 
 
 
 
 
 class DAMP2N(Element):	# NOT READY TO BE USED
-	'''
+    '''
 Class for 2 node arbitrary damping element.
 Has between 2 and 12 active degrees of freedom.
 '''
-	def __init__(self,number,sect,nodes,stiffness,damping):
-		super(DAMP2N,self).__init__(number,sect,nodes)
-		self.EFS = [[1,1,0,0,0,0],]*2
-		self.nodeFreedomSignature()
-		self.type = 'DAMP2N'
+    def __init__(self,number,sect,nodes,stiffness,damping):
+        super(DAMP2N,self).__init__(number,sect,nodes)
+        self.EFS = [[1,1,0,0,0,0],]*2
+        self.nodeFreedomSignature()
+        self.type = 'DAMP2N'
 
 
-	def nodeFreedomSignature(self):
-		'''
-	Update node freedom signature for nodes in element.
-	'''
-		for i in range(len(self.nodes)):
-			if self.nodes[i].NFS[0] == 0:
-				self.nodes[i].NFS[0] = 1
+    def nodeFreedomSignature(self):
+        '''
+    Update node freedom signature for nodes in element.
+    '''
+        for i in range(len(self.nodes)):
+            if self.nodes[i].NFS[0] == 0:
+                self.nodes[i].NFS[0] = 1
 
 
 
 
 
 class STIFF2N(Element):	# NOT READY TO BE USED
-	'''
+    '''
 Class for 2 node arbitrary stiffness element.
 Has between 2 and 12 active degrees of freedom.
 '''
-	def __init__(self,number,sect,nodes,stiffness):
-		super(DAMP2N,self).__init__(number,sect,nodes)
-		self.EFS = [[1,1,0,0,0,0],]*2
-		self.nodeFreedomSignature()
-		self.type = 'STIFF2N'
+    def __init__(self,number,sect,nodes,stiffness):
+        super(DAMP2N,self).__init__(number,sect,nodes)
+        self.EFS = [[1,1,0,0,0,0],]*2
+        self.nodeFreedomSignature()
+        self.type = 'STIFF2N'
 
 
-	def nodeFreedomSignature(self):
-		'''
-	Update node freedom signature for nodes in element.
-	'''
-		for i in range(len(self.nodes)):
-			if self.nodes[i].NFS[0] == 0:
-				self.nodes[i].NFS[0] = 1
+    def nodeFreedomSignature(self):
+        '''
+    Update node freedom signature for nodes in element.
+    '''
+        for i in range(len(self.nodes)):
+            if self.nodes[i].NFS[0] == 0:
+                self.nodes[i].NFS[0] = 1
 
 
 
 
 class ROD2N2D(Element):
-	'''
+    '''
 Class for 2D rod element.
 Has two active degrees of freedom per node.
 2 nodes gives 4 degrees of freedom total.
 '''
-	def __init__(self,number,sect,nodes):
-		super(ROD2N2D,self).__init__(number,sect,nodes)
-		self.EFS = [[1,1,0,0,0,0],]*2
-		self.nodeFreedomSignature()
-		self.type = 'ROD2N2D'
-		self.setOrientation()
+    def __init__(self,number,sect,nodes):
+        super(ROD2N2D,self).__init__(number,sect,nodes)
+        self.EFS = [[1,1,0,0,0,0],]*2
+        self.nodeFreedomSignature()
+        self.type = 'ROD2N2D'
+        self.setOrientation()
 
 
 
-	def setOrientation(self,orient='None'):
-		'''
-	Sets the element orientation which is used
-	when rendering element in viewer if cross
-	section has been specified for section.
-	
-	If orient == 'None', the orientation is set
-	to a default, where the two nodes define the
-	local x-vector to be [x2-x1, y2-y1].
-	
-	orient = {'x-vec': [x, y]}	x-vector specified by user
-	'''
-		x21 = self.nodes[1].coord[0][0]-self.nodes[0].coord[0][0]
-		y21 = self.nodes[1].coord[1][0]-self.nodes[0].coord[1][0]
+    def setOrientation(self,orient='None'):
+        '''
+    Sets the element orientation which is used
+    when rendering element in viewer if cross
+    section has been specified for section.
+    
+    If orient == 'None', the orientation is set
+    to a default, where the two nodes define the
+    local x-vector to be [x2-x1, y2-y1].
+    
+    orient = {'x-vec': [x, y]}	x-vector specified by user
+    '''
+        x21 = self.nodes[1].coord[0][0]-self.nodes[0].coord[0][0]
+        y21 = self.nodes[1].coord[1][0]-self.nodes[0].coord[1][0]
 
-		self.length = sqrt(x21**2 + y21**2)
+        self.length = sqrt(x21**2 + y21**2)
 
-		if orient != 'None':
-			if x21 < 0. and orient['x-vec'][0] < 0.:
-				xv = np.array([x21, y21, 0.])
-			elif x21 >= 0. and orient['x-vec'][0] >= 0.:
-				xv = np.array([x21, y21, 0.])
-			else:
-				self.nodes[0], self.nodes[1] = self.nodes[1], self.nodes[0]
-				x21 = self.nodes[1].coord[0][0]-self.nodes[0].coord[0][0]
-				y21 = self.nodes[1].coord[1][0]-self.nodes[0].coord[1][0]
-				xv = np.array([x21, y21, 0.])
-			xu = xv/self.length
-		else:
-			xv = np.array([x21, y21, 0.])
-			xu = xv/self.length
+        if orient != 'None':
+            if x21 < 0. and orient['x-vec'][0] < 0.:
+                xv = np.array([x21, y21, 0.])
+            elif x21 >= 0. and orient['x-vec'][0] >= 0.:
+                xv = np.array([x21, y21, 0.])
+            else:
+                self.nodes[0], self.nodes[1] = self.nodes[1], self.nodes[0]
+                x21 = self.nodes[1].coord[0][0]-self.nodes[0].coord[0][0]
+                y21 = self.nodes[1].coord[1][0]-self.nodes[0].coord[1][0]
+                xv = np.array([x21, y21, 0.])
+            xu = xv/self.length
+        else:
+            xv = np.array([x21, y21, 0.])
+            xu = xv/self.length
 
-		zu = np.array([0.,0.,1.])
-		yu = np.cross(zu,xu)
-		self.orientation = {'x-vec': xu,
-							'y-vec': yu,
-							'z-vec': zu}
-
-
-	def nodeFreedomSignature(self):
-		'''
-	Update node freedom signature for nodes in element.
-	'''
-		for i in range(len(self.nodes)):
-			if self.nodes[i].NFS[0] == 0:
-				self.nodes[i].NFS[0] = 1
-			if self.nodes[i].NFS[1] == 0:
-				self.nodes[i].NFS[1] = 1
+        zu = np.array([0.,0.,1.])
+        yu = np.cross(zu,xu)
+        self.orientation = {'x-vec': xu,
+                            'y-vec': yu,
+                            'z-vec': zu}
 
 
-	def calcStiffnessMatrix(self):
-		'''
-	Calculate the element stiffness matrix.
-	'''
-		dx = self.nodes[1].coord[0][0]-self.nodes[0].coord[0][0]
-		dy = self.nodes[1].coord[1][0]-self.nodes[0].coord[1][0]
-
-		self.length = sqrt(dx**2 + dy**2)
-		c = dx/self.length
-		s = dy/self.length
-
-		self.T_elm = np.array([[ c**2,   c*s, -c**2,  -c*s],
-							   [  c*s,  s**2,  -s*c, -s**2],
-							   [-c**2,  -s*c,  c**2,   s*c],
-							   [ -s*c, -s**2,   s*c,  s**2]])
-
-		self.K = self.T_elm*(self.section.material.elastMod*self.section.area/self.length)
+    def nodeFreedomSignature(self):
+        '''
+    Update node freedom signature for nodes in element.
+    '''
+        for i in range(len(self.nodes)):
+            if self.nodes[i].NFS[0] == 0:
+                self.nodes[i].NFS[0] = 1
+            if self.nodes[i].NFS[1] == 0:
+                self.nodes[i].NFS[1] = 1
 
 
-	def calcMassMatrix(self):
-		'''
-	Calculate the element mass matrix using the
-	lumped mass matrix method.
-	'''
-		self.M = np.identity(4)*(self.section.material.density*self.section.area*self.length*0.5)
+    def calcStiffnessMatrix(self):
+        '''
+    Calculate the element stiffness matrix.
+    '''
+        dx = self.nodes[1].coord[0][0]-self.nodes[0].coord[0][0]
+        dy = self.nodes[1].coord[1][0]-self.nodes[0].coord[1][0]
+
+        self.length = sqrt(dx**2 + dy**2)
+        c = dx/self.length
+        s = dy/self.length
+
+        self.T_elm = np.array([[ c**2,   c*s, -c**2,  -c*s],
+                               [  c*s,  s**2,  -s*c, -s**2],
+                               [-c**2,  -s*c,  c**2,   s*c],
+                               [ -s*c, -s**2,   s*c,  s**2]])
+
+        self.K = self.T_elm*(self.section.material.elastMod*self.section.area/self.length)
 
 
-	def calcForces(self,u,sol):
-		'''
-	Calculate the internal element forces using
-	the element stiffness matrix and the
-	displacement vector.
-	'''
-		dx = self.nodes[1].coord[0][0]-self.nodes[0].coord[0][0]
-		dy = self.nodes[1].coord[1][0]-self.nodes[0].coord[1][0]
-		dxu = u[2] - u[0]
-		dyu = u[3] - u[1]
-		strain = dx*dxu + dy*dyu
-		nodeforce = self.K.dot(u)
-		self.solutions[sol]['elementforce'] = [0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0.]
-		if strain < 0:
-			self.solutions[sol]['elementforce'][0] = -sqrt(abs(nodeforce[0]**2 + nodeforce[1]**2))
-		else:
-			self.solutions[sol]['elementforce'][0] = sqrt(abs(nodeforce[0]**2 + nodeforce[1]**2))
+    def calcMassMatrix(self):
+        '''
+    Calculate the element mass matrix using the
+    lumped mass matrix method.
+    '''
+        self.M = np.identity(4)*(self.section.material.density*self.section.area*self.length*0.5)
 
 
-	def calcStrain(self,u,calcStrain,calcStress,sol):
-		'''
-	Calculate the element stress and/or strain.
-	'''
-		dx = self.nodes[1].coord[0][0]-self.nodes[0].coord[0][0]
-		dy = self.nodes[1].coord[1][0]-self.nodes[0].coord[1][0]
-		dxu = u[2] - u[0]
-		dyu = u[3] - u[1]
-		strain = abs(dx*dxu + dy*dyu)
-		stress = strain*self.section.material.elastMod
-		if calcStrain == True:
-			self.solutions[sol]['strain'] = {'nodal': {}}
-			self.solutions[sol]['strain']['nodal'][1] = {'VonMises': strain, 'MaxPrinc': strain, 'MinPrinc': strain/2., 'MaxShear': strain/2.}
-			self.solutions[sol]['strain']['nodal'][2] = {'VonMises': strain, 'MaxPrinc': strain, 'MinPrinc': strain/2., 'MaxShear': strain/2.}
-		if calcStress == True:
-			self.solutions[sol]['stress'] = {'nodal': {}}
-			self.solutions[sol]['stress']['nodal'][1] = {'VonMises': stress, 'MaxPrinc': stress, 'MinPrinc': stress/2., 'MaxShear': stress/2.}
-			self.solutions[sol]['stress']['nodal'][2] = {'VonMises': stress, 'MaxPrinc': stress, 'MinPrinc': stress/2., 'MaxShear': stress/2.}
+    def calcForces(self,u,sol):
+        '''
+    Calculate the internal element forces using
+    the element stiffness matrix and the
+    displacement vector.
+    '''
+        dx = self.nodes[1].coord[0][0]-self.nodes[0].coord[0][0]
+        dy = self.nodes[1].coord[1][0]-self.nodes[0].coord[1][0]
+        dxu = u[2] - u[0]
+        dyu = u[3] - u[1]
+        strain = dx*dxu + dy*dyu
+        nodeforce = self.K.dot(u)
+        self.solutions[sol]['elementforce'] = [0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0.]
+        if strain < 0:
+            self.solutions[sol]['elementforce'][0] = -sqrt(abs(nodeforce[0]**2 + nodeforce[1]**2))
+        else:
+            self.solutions[sol]['elementforce'][0] = sqrt(abs(nodeforce[0]**2 + nodeforce[1]**2))
+
+
+    def calcStrain(self,u,calcStrain,calcStress,sol):
+        '''
+    Calculate the element stress and/or strain.
+    '''
+        dx = self.nodes[1].coord[0][0]-self.nodes[0].coord[0][0]
+        dy = self.nodes[1].coord[1][0]-self.nodes[0].coord[1][0]
+        dxu = u[2] - u[0]
+        dyu = u[3] - u[1]
+        strain = abs(dx*dxu + dy*dyu)
+        stress = strain*self.section.material.elastMod
+        if calcStrain == True:
+            self.solutions[sol]['strain'] = {'nodal': {}}
+            self.solutions[sol]['strain']['nodal'][1] = {'VonMises': strain, 'MaxPrinc': strain, 'MinPrinc': strain/2., 'MaxShear': strain/2.}
+            self.solutions[sol]['strain']['nodal'][2] = {'VonMises': strain, 'MaxPrinc': strain, 'MinPrinc': strain/2., 'MaxShear': strain/2.}
+        if calcStress == True:
+            self.solutions[sol]['stress'] = {'nodal': {}}
+            self.solutions[sol]['stress']['nodal'][1] = {'VonMises': stress, 'MaxPrinc': stress, 'MinPrinc': stress/2., 'MaxShear': stress/2.}
+            self.solutions[sol]['stress']['nodal'][2] = {'VonMises': stress, 'MaxPrinc': stress, 'MinPrinc': stress/2., 'MaxShear': stress/2.}
 
 
 
 
 class BEAM2N2D(Element):
-	'''
+    '''
 Class for 2D beam element.
 Has three active degrees of fredom per node.
 2 nodes gives 6 degrees of freedom total.
 '''
-	def __init__(self,number,sect,nodes):
-		super(BEAM2N2D,self).__init__(number,sect,nodes)
-		self.EFS = [[1,1,0,0,0,1],]*2
-		self.nodeFreedomSignature()
-		self.type = 'BEAM2N2D'
+    def __init__(self,number,sect,nodes):
+        super(BEAM2N2D,self).__init__(number,sect,nodes)
+        self.EFS = [[1,1,0,0,0,1],]*2
+        self.nodeFreedomSignature()
+        self.type = 'BEAM2N2D'
 
 
-	def setOrientation(self,orient='None'):
-		'''
-	Sets the element orientation which is used
-	when calculating the stiffness matrix.
-	
-	If orient == 'None', the orientation is set
-	to a default, where the two nodes define the
-	local x-vector to be [x2-x1, y2-y1].
-	
-	orient = {'x-vec': [x, y]}	x-vector specified by user
-	'''
-		x21 = self.nodes[1].coord[0][0]-self.nodes[0].coord[0][0]
-		y21 = self.nodes[1].coord[1][0]-self.nodes[0].coord[1][0]
+    def setOrientation(self,orient='None'):
+        '''
+    Sets the element orientation which is used
+    when calculating the stiffness matrix.
+    
+    If orient == 'None', the orientation is set
+    to a default, where the two nodes define the
+    local x-vector to be [x2-x1, y2-y1].
+    
+    orient = {'x-vec': [x, y]}	x-vector specified by user
+    '''
+        x21 = self.nodes[1].coord[0][0]-self.nodes[0].coord[0][0]
+        y21 = self.nodes[1].coord[1][0]-self.nodes[0].coord[1][0]
 
-		self.length = sqrt(x21**2 + y21**2)
+        self.length = sqrt(x21**2 + y21**2)
 
-		if orient != 'None':
-			if x21 < 0. and orient['x-vec'][0] < 0.:
-				xv = np.array([x21, y21, 0.])
-			elif x21 >= 0. and orient['x-vec'][0] >= 0.:
-				xv = np.array([x21, y21, 0.])
-			else:
-				self.nodes[0], self.nodes[1] = self.nodes[1], self.nodes[0]
-				x21 = self.nodes[1].coord[0][0]-self.nodes[0].coord[0][0]
-				y21 = self.nodes[1].coord[1][0]-self.nodes[0].coord[1][0]
-				xv = np.array([x21, y21, 0.])
-			xu = xv/self.length
-		else:
-			xv = np.array([x21, y21, 0.])
-			xu = xv/self.length
+        if orient != 'None':
+            if x21 < 0. and orient['x-vec'][0] < 0.:
+                xv = np.array([x21, y21, 0.])
+            elif x21 >= 0. and orient['x-vec'][0] >= 0.:
+                xv = np.array([x21, y21, 0.])
+            else:
+                self.nodes[0], self.nodes[1] = self.nodes[1], self.nodes[0]
+                x21 = self.nodes[1].coord[0][0]-self.nodes[0].coord[0][0]
+                y21 = self.nodes[1].coord[1][0]-self.nodes[0].coord[1][0]
+                xv = np.array([x21, y21, 0.])
+            xu = xv/self.length
+        else:
+            xv = np.array([x21, y21, 0.])
+            xu = xv/self.length
 
-		zu = np.array([0.,0.,1.])
-		yu = np.cross(zu,xu)
-		self.orientation = {'x-vec': xu,
-							'y-vec': yu,
-							'z-vec': zu}
+        zu = np.array([0.,0.,1.])
+        yu = np.cross(zu,xu)
+        self.orientation = {'x-vec': xu,
+                            'y-vec': yu,
+                            'z-vec': zu}
 
-		txx = xu[0]
-		txy = xu[1]
-		tyx = yu[0]
-		tyy = yu[1]
-		self.T_elm = np.array([[txx, txy, 0,   0,   0, 0],
-							   [tyx, tyy, 0,   0,   0, 0],
-							   [  0,   0, 1,   0,   0, 0],
-							   [  0,   0, 0, txx, txy, 0],
-							   [  0,   0, 0, tyx, tyy, 0],
-							   [  0,   0, 0,   0,   0, 1]])
-
-
-	def nodeFreedomSignature(self):
-		'''
-	Update node freedom signature for nodes in element.
-	'''
-		for i in range(len(self.nodes)):
-			if self.nodes[i].NFS[0] == 0:
-				self.nodes[i].NFS[0] = 1
-			if self.nodes[i].NFS[1] == 0:
-				self.nodes[i].NFS[1] = 1
-			if self.nodes[i].NFS[5] == 0:
-				self.nodes[i].NFS[5] = 1
+        txx = xu[0]
+        txy = xu[1]
+        tyx = yu[0]
+        tyy = yu[1]
+        self.T_elm = np.array([[txx, txy, 0,   0,   0, 0],
+                               [tyx, tyy, 0,   0,   0, 0],
+                               [  0,   0, 1,   0,   0, 0],
+                               [  0,   0, 0, txx, txy, 0],
+                               [  0,   0, 0, tyx, tyy, 0],
+                               [  0,   0, 0,   0,   0, 1]])
 
 
-	def calcStiffnessMatrix(self):
-		'''
-	Calculate the element stiffness matrix.
-	'''
-		L = self.length
-		EA_L  = (self.section.material.elastMod*self.section.area)/self.length
-		EI_L3 = (self.section.material.elastMod*self.section.Izz)/(self.length**3)
-
-		K_beam1 = EA_L*np.array([[ 1, 0, 0,-1, 0, 0],
-							     [ 0, 0, 0, 0, 0, 0],
-							     [ 0, 0, 0, 0, 0, 0],
-							     [-1, 0, 0, 1, 0, 0],
-							   	 [ 0, 0, 0, 0, 0, 0],
-							     [ 0, 0, 0, 0, 0, 0]]) 
-		K_beam2 = EI_L3*np.array([[ 0,   0,      0, 0,    0,      0],
-							      [ 0,  12,    6*L, 0,  -12,    6*L],
-							      [ 0, 6*L, 4*L**2, 0, -6*L, 2*L**2],
-							      [ 0,   0,      0, 0,    0,      0],
-							   	  [ 0, -12,   -6*L, 0,   12,   -6*L],
-							      [ 0, 6*L, 2*L**2, 0, -6*L, 4*L**2]])
-		K_beam = K_beam1+K_beam2
-
-		self.K = ((self.T_elm.transpose().dot(K_beam)).dot(self.T_elm))
+    def nodeFreedomSignature(self):
+        '''
+    Update node freedom signature for nodes in element.
+    '''
+        for i in range(len(self.nodes)):
+            if self.nodes[i].NFS[0] == 0:
+                self.nodes[i].NFS[0] = 1
+            if self.nodes[i].NFS[1] == 0:
+                self.nodes[i].NFS[1] = 1
+            if self.nodes[i].NFS[5] == 0:
+                self.nodes[i].NFS[5] = 1
 
 
-	def calcMassMatrix(self):
-		'''
-	Calculate the element mass matrix using the
-	lumped mass matrix method.
-	'''
-		self.M = np.identity(6)*(self.section.material.density*self.section.area*self.length*0.5)
-		self.M[2][2] = self.M[2][2]*((self.length**2)/12)
-		self.M[5][5] = self.M[5][5]*((self.length**2)/12)
+    def calcStiffnessMatrix(self):
+        '''
+    Calculate the element stiffness matrix.
+    '''
+        L = self.length
+        EA_L  = (self.section.material.elastMod*self.section.area)/self.length
+        EI_L3 = (self.section.material.elastMod*self.section.Izz)/(self.length**3)
+
+        K_beam1 = EA_L*np.array([[ 1, 0, 0,-1, 0, 0],
+                                 [ 0, 0, 0, 0, 0, 0],
+                                 [ 0, 0, 0, 0, 0, 0],
+                                 [-1, 0, 0, 1, 0, 0],
+                                 [ 0, 0, 0, 0, 0, 0],
+                                 [ 0, 0, 0, 0, 0, 0]]) 
+        K_beam2 = EI_L3*np.array([[ 0,   0,      0, 0,    0,      0],
+                                  [ 0,  12,    6*L, 0,  -12,    6*L],
+                                  [ 0, 6*L, 4*L**2, 0, -6*L, 2*L**2],
+                                  [ 0,   0,      0, 0,    0,      0],
+                                  [ 0, -12,   -6*L, 0,   12,   -6*L],
+                                  [ 0, 6*L, 2*L**2, 0, -6*L, 4*L**2]])
+        K_beam = K_beam1+K_beam2
+
+        self.K = ((self.T_elm.transpose().dot(K_beam)).dot(self.T_elm))
 
 
-	def calcEquivalentNodalForces(self,distForce,freeDOFs):
-		'''
-	Calculate the equivalent nodal forces from
-	a distributed load on element.
-	distForce 			   - force vector per element length
-	self.eqNodeForcesLocal - equivalent node forces in local
-							 reference frame
-	self.eqNodeForces	   - equivalent node forces in global
-							 reference frame
-	'''
-		F = np.dot(self.T_elm[:3,:3],distForce)
-		if freeDOFs in [[1,1,1,1,1,1],[0,0,0,1,1,1],[1,1,1,0,0,0]]:
-			self.eqNodeForcesLocal = [ F[0]*self.length/2.,		   # fx1
-									   F[1]*self.length/2.,		   # fy1
-									   F[1]*(self.length**2)/12.,  # mz1
-									   F[0]*self.length/2.,		   # fx2
-									   F[1]*self.length/2.,		   # fy2
-								 	  -F[1]*(self.length**2)/12. ] # mz2
-		elif freeDOFs in [[1,1,1,1,1,0],[1,1,1,1,0,0],[1,1,1,0,1,0]]:
-			self.eqNodeForcesLocal = [ F[0]*self.length/2.,		   # fx1
-									   F[1]*self.length*5./8.,	   # fy1
-									   F[1]*(self.length**2)/8.,   # mz1
-									   F[0]*self.length/2.,		   # fx2
-									   F[1]*self.length*3./8.,	   # fy2
-								 	   0. ] 					   # mz2
-		elif freeDOFs in [[1,1,0,1,1,1],[1,0,0,1,1,1],[0,1,0,1,1,1]]:
-			self.eqNodeForcesLocal = [ F[0]*self.length/2.,		   # fx1
-									   F[1]*self.length*3./8.,	   # fy1
-									   0.,  					   # mz1
-									   F[0]*self.length/2.,		   # fx2
-									   F[1]*self.length*5./8.,	   # fy2
-								 	  -F[1]*(self.length**2)/8. ]  # mz2
-		elif freeDOFs in [[1,1,0,1,1,0],[1,0,0,1,1,0],[0,1,0,1,1,0],[1,1,0,0,1,0],[1,1,0,1,0,0]]:
-			self.eqNodeForcesLocal = [ F[0]*self.length/2.,		   # fx1
-									   F[1]*self.length/2.,		   # fy1
-									   0.,						   # mz1
-									   F[0]*self.length/2.,		   # fx2
-									   F[1]*self.length/2.,		   # fy2
-								 	   0. ] 					   # mz2
-		else:
-			print('\n\tUnknown element configuration for equivalent nodal forces in element', self.number)
-		self.eqNodeForces = np.linalg.inv(self.T_elm).dot(self.eqNodeForcesLocal)
+    def calcMassMatrix(self):
+        '''
+    Calculate the element mass matrix using the
+    lumped mass matrix method.
+    '''
+        self.M = np.identity(6)*(self.section.material.density*self.section.area*self.length*0.5)
+        self.M[2][2] = self.M[2][2]*((self.length**2)/12)
+        self.M[5][5] = self.M[5][5]*((self.length**2)/12)
 
 
-	def calcForces(self,u,sol):
-		'''
-	Calculate the internal element forces using
-	the element stiffness matrix and the
-	displacement vector.
-	'''
-		u_local = np.dot(self.T_elm,u)
-		K = self.T_elm.dot(self.K).dot(self.T_elm.T)
-		nodeforce = K.dot(u_local)
-		self.solutions[sol]['elementforce'] = [0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0.]
-		self.solutions[sol]['elementforce'][0] = ((self.section.area*self.section.material.elastMod)/self.length)*(u_local[3]-u_local[0])
-		self.solutions[sol]['elementforce'][1] = nodeforce[1]
-		self.solutions[sol]['elementforce'][5] = nodeforce[2]
-		self.solutions[sol]['elementforce'][6] = nodeforce[4]
-		self.solutions[sol]['elementforce'][10] = nodeforce[5]
+    def calcEquivalentNodalForces(self,distForce,freeDOFs):
+        '''
+    Calculate the equivalent nodal forces from
+    a distributed load on element.
+    distForce 			   - force vector per element length
+    self.eqNodeForcesLocal - equivalent node forces in local
+                             reference frame
+    self.eqNodeForces	   - equivalent node forces in global
+                             reference frame
+    '''
+        F = np.dot(self.T_elm[:3,:3],distForce)
+        if freeDOFs in [[1,1,1,1,1,1],[0,0,0,1,1,1],[1,1,1,0,0,0]]:
+            self.eqNodeForcesLocal = [ F[0]*self.length/2.,		   # fx1
+                                       F[1]*self.length/2.,		   # fy1
+                                       F[1]*(self.length**2)/12.,  # mz1
+                                       F[0]*self.length/2.,		   # fx2
+                                       F[1]*self.length/2.,		   # fy2
+                                      -F[1]*(self.length**2)/12. ] # mz2
+        elif freeDOFs in [[1,1,1,1,1,0],[1,1,1,1,0,0],[1,1,1,0,1,0]]:
+            self.eqNodeForcesLocal = [ F[0]*self.length/2.,		   # fx1
+                                       F[1]*self.length*5./8.,	   # fy1
+                                       F[1]*(self.length**2)/8.,   # mz1
+                                       F[0]*self.length/2.,		   # fx2
+                                       F[1]*self.length*3./8.,	   # fy2
+                                       0. ] 					   # mz2
+        elif freeDOFs in [[1,1,0,1,1,1],[1,0,0,1,1,1],[0,1,0,1,1,1]]:
+            self.eqNodeForcesLocal = [ F[0]*self.length/2.,		   # fx1
+                                       F[1]*self.length*3./8.,	   # fy1
+                                       0.,  					   # mz1
+                                       F[0]*self.length/2.,		   # fx2
+                                       F[1]*self.length*5./8.,	   # fy2
+                                      -F[1]*(self.length**2)/8. ]  # mz2
+        elif freeDOFs in [[1,1,0,1,1,0],[1,0,0,1,1,0],[0,1,0,1,1,0],[1,1,0,0,1,0],[1,1,0,1,0,0]]:
+            self.eqNodeForcesLocal = [ F[0]*self.length/2.,		   # fx1
+                                       F[1]*self.length/2.,		   # fy1
+                                       0.,						   # mz1
+                                       F[0]*self.length/2.,		   # fx2
+                                       F[1]*self.length/2.,		   # fy2
+                                       0. ] 					   # mz2
+        else:
+            print('\n\tUnknown element configuration for equivalent nodal forces in element', self.number)
+        self.eqNodeForces = np.linalg.inv(self.T_elm).dot(self.eqNodeForcesLocal)
 
-		if hasattr(self,'eqNodeForcesLocal'):
-			self.solutions[sol]['elementforce'][0] += self.eqNodeForcesLocal[0]
-			self.solutions[sol]['elementforce'][1] -= self.eqNodeForcesLocal[1]
-			self.solutions[sol]['elementforce'][5] -= self.eqNodeForcesLocal[2]
-			self.solutions[sol]['elementforce'][6] -= self.eqNodeForcesLocal[4]
-			self.solutions[sol]['elementforce'][10] -= self.eqNodeForcesLocal[5]
+
+    def calcForces(self,u,sol):
+        '''
+    Calculate the internal element forces using
+    the element stiffness matrix and the
+    displacement vector.
+    '''
+        u_local = np.dot(self.T_elm,u)
+        K = self.T_elm.dot(self.K).dot(self.T_elm.T)
+        nodeforce = K.dot(u_local)
+        self.solutions[sol]['elementforce'] = [0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0.]
+        self.solutions[sol]['elementforce'][0] = ((self.section.area*self.section.material.elastMod)/self.length)*(u_local[3]-u_local[0])
+        self.solutions[sol]['elementforce'][1] = nodeforce[1]
+        self.solutions[sol]['elementforce'][5] = nodeforce[2]
+        self.solutions[sol]['elementforce'][6] = nodeforce[4]
+        self.solutions[sol]['elementforce'][10] = nodeforce[5]
+
+        if hasattr(self,'eqNodeForcesLocal'):
+            self.solutions[sol]['elementforce'][0] += self.eqNodeForcesLocal[0]
+            self.solutions[sol]['elementforce'][1] -= self.eqNodeForcesLocal[1]
+            self.solutions[sol]['elementforce'][5] -= self.eqNodeForcesLocal[2]
+            self.solutions[sol]['elementforce'][6] -= self.eqNodeForcesLocal[4]
+            self.solutions[sol]['elementforce'][10] -= self.eqNodeForcesLocal[5]
 
 
-	def calcStrain(self,u,calcStrain,calcStress,sol):	# NOT READY
-		'''
-	Calculate the element stress and/or strain.
-	Currently beyond the scope of this program.
-	'''
-		strain = np.nan
-		stress = np.nan
-		if calcStrain == True:
-			self.solutions[sol]['strain'] = {'nodal': {}}
-			self.solutions[sol]['strain']['nodal'][1] = {'VonMises': strain, 'MaxPrinc': strain, 'MinPrinc': strain/2., 'MaxShear': strain/2.}
-			self.solutions[sol]['strain']['nodal'][2] = {'VonMises': strain, 'MaxPrinc': strain, 'MinPrinc': strain/2., 'MaxShear': strain/2.}
-		if calcStress == True:
-			self.solutions[sol]['stress'] = {'nodal': {}}
-			self.solutions[sol]['stress']['nodal'][1] = {'VonMises': stress, 'MaxPrinc': stress, 'MinPrinc': stress/2., 'MaxShear': stress/2.}
-			self.solutions[sol]['stress']['nodal'][2] = {'VonMises': stress, 'MaxPrinc': stress, 'MinPrinc': stress/2., 'MaxShear': stress/2.}
-
+    def calcStrain(self,u,calcStrain,calcStress,sol):
+        '''
+    Recover section stresses/strains from element forces:
+    axial, bending, transverse shear, approx. torsion, VonMises.
+        '''
+        computeBeamStressStrain(self, u, calcStrain, calcStress, sol, is2d=True)
 
 
 
 
 class TRI3N(Element):
-	'''
+    '''
 Class for triangular 3-node 2D element.
 Has two active degrees of freedom per node.
 3 nodes gives 6 degrees of freedom total.
@@ -579,2424 +570,3042 @@ This is the CST element (constant strain
 triangle element). It has the same strain
 value everywhere on the element.
 '''
-	def __init__(self,number,sect,nodes):
-		super(TRI3N,self).__init__(number,sect,nodes)
-		self.EFS = [[1,1,0,0,0,0],]*3
-		self.nodeFreedomSignature()
-		self.type = 'TRI3N'
+    def __init__(self,number,sect,nodes):
+        super(TRI3N,self).__init__(number,sect,nodes)
+        self.EFS = [[1,1,0,0,0,0],]*3
+        self.nodeFreedomSignature()
+        self.type = 'TRI3N'
 
 
-	def nodeFreedomSignature(self):
-		'''
-	Update node freedom signature for nodes in element.
-	'''
-		for i in range(len(self.nodes)):
-			if self.nodes[i].NFS[0] == 0:
-				self.nodes[i].NFS[0] = 1
-			if self.nodes[i].NFS[1] == 0:
-				self.nodes[i].NFS[1] = 1
+    def nodeFreedomSignature(self):
+        '''
+    Update node freedom signature for nodes in element.
+    '''
+        for i in range(len(self.nodes)):
+            if self.nodes[i].NFS[0] == 0:
+                self.nodes[i].NFS[0] = 1
+            if self.nodes[i].NFS[1] == 0:
+                self.nodes[i].NFS[1] = 1
 
 
-	def calcStrainDisplacementMatrix(self):
-		'''
-	Calculate the B-matrix given specific node coordinates.
-	'''
-		A = (self.nodes[1].coord[0][0]*self.nodes[2].coord[1][0] - \
-			 self.nodes[2].coord[0][0]*self.nodes[1].coord[1][0] + \
-			 self.nodes[2].coord[0][0]*self.nodes[0].coord[1][0] - \
-			 self.nodes[0].coord[0][0]*self.nodes[2].coord[1][0] + \
-			 self.nodes[0].coord[0][0]*self.nodes[1].coord[1][0] - \
-			 self.nodes[1].coord[0][0]*self.nodes[0].coord[1][0])*0.5
+    def calcStrainDisplacementMatrix(self):
+        '''
+    Calculate the B-matrix given specific node coordinates.
+    '''
+        A = (self.nodes[1].coord[0][0]*self.nodes[2].coord[1][0] - \
+             self.nodes[2].coord[0][0]*self.nodes[1].coord[1][0] + \
+             self.nodes[2].coord[0][0]*self.nodes[0].coord[1][0] - \
+             self.nodes[0].coord[0][0]*self.nodes[2].coord[1][0] + \
+             self.nodes[0].coord[0][0]*self.nodes[1].coord[1][0] - \
+             self.nodes[1].coord[0][0]*self.nodes[0].coord[1][0])*0.5
 
-		tempVal = 0.5/A
-		B = np.array([[self.nodes[1].coord[1][0]-self.nodes[2].coord[1][0],0.0,
-					   self.nodes[2].coord[1][0]-self.nodes[0].coord[1][0],0.0,
-					   self.nodes[0].coord[1][0]-self.nodes[1].coord[1][0],0.0],
-					  [0.0,self.nodes[2].coord[0][0]-self.nodes[1].coord[0][0],
-					   0.0,self.nodes[0].coord[0][0]-self.nodes[2].coord[0][0],
-					   0.0,self.nodes[1].coord[0][0]-self.nodes[0].coord[0][0]],
-					  [self.nodes[2].coord[0][0]-self.nodes[1].coord[0][0],
-					   self.nodes[1].coord[1][0]-self.nodes[2].coord[1][0],
-					   self.nodes[0].coord[0][0]-self.nodes[2].coord[0][0],
-					   self.nodes[2].coord[1][0]-self.nodes[0].coord[1][0],
-					   self.nodes[1].coord[0][0]-self.nodes[0].coord[0][0],
-					   self.nodes[0].coord[1][0]-self.nodes[1].coord[1][0]]])*tempVal
+        tempVal = 0.5/A
+        B = np.array([[self.nodes[1].coord[1][0]-self.nodes[2].coord[1][0],0.0,
+                       self.nodes[2].coord[1][0]-self.nodes[0].coord[1][0],0.0,
+                       self.nodes[0].coord[1][0]-self.nodes[1].coord[1][0],0.0],
+                      [0.0,self.nodes[2].coord[0][0]-self.nodes[1].coord[0][0],
+                       0.0,self.nodes[0].coord[0][0]-self.nodes[2].coord[0][0],
+                       0.0,self.nodes[1].coord[0][0]-self.nodes[0].coord[0][0]],
+                      [self.nodes[2].coord[0][0]-self.nodes[1].coord[0][0],
+                       self.nodes[1].coord[1][0]-self.nodes[2].coord[1][0],
+                       self.nodes[0].coord[0][0]-self.nodes[2].coord[0][0],
+                       self.nodes[2].coord[1][0]-self.nodes[0].coord[1][0],
+                       self.nodes[1].coord[0][0]-self.nodes[0].coord[0][0],
+                       self.nodes[0].coord[1][0]-self.nodes[1].coord[1][0]]])*tempVal
 
-		return [A,B]
-
-
-	def calcStiffnessMatrix(self):
-		'''
-	Calculate the element stiffness matrix.
-	'''
-		[A,B] = self.calcStrainDisplacementMatrix()
-		self.K = ((B.transpose().dot(self.section.E)).dot(B))*(A*self.section.thickness)
+        return [A,B]
 
 
-	def calcMassMatrix(self):
-		'''
-	Calculate the element mass matrix using the
-	lumped mass matrix method.
-	'''
-		area = abs(self.nodes[0].coord[0][0]*(self.nodes[1].coord[1][0]-self.nodes[2].coord[1][0]) + \
-				   self.nodes[1].coord[0][0]*(self.nodes[2].coord[1][0]-self.nodes[0].coord[1][0]) + \
-				   self.nodes[2].coord[0][0]*(self.nodes[0].coord[1][0]-self.nodes[1].coord[1][0]))*0.5
-		self.M = np.identity(6)*(self.section.material.density*area*self.section.thickness*(1.0/3.0))
+    def calcStiffnessMatrix(self):
+        '''
+    Calculate the element stiffness matrix.
+    '''
+        [A,B] = self.calcStrainDisplacementMatrix()
+        self.K = ((B.transpose().dot(self.section.E)).dot(B))*(A*self.section.thickness)
 
 
-	def calcStrain(self,u,calcStrain,calcStress,sol):
-		'''
-	Use the element strain-displacement matrix and 
-	node displacements to find stresses and strains
-	in element at integration points and at nodes.
-	This is the CST (constant strain triangle), so
-	it only has one constant stress/strain for the
-	whole element.
-	'''
-		if calcStrain == True:
-			self.solutions[sol]['strain'] = {'nodal': {}}
-		if calcStress == True:
-			self.solutions[sol]['stress'] = {'nodal': {}}
+    def calcMassMatrix(self):
+        '''
+    Calculate the element mass matrix using the
+    lumped mass matrix method.
+    '''
+        area = abs(self.nodes[0].coord[0][0]*(self.nodes[1].coord[1][0]-self.nodes[2].coord[1][0]) + \
+                   self.nodes[1].coord[0][0]*(self.nodes[2].coord[1][0]-self.nodes[0].coord[1][0]) + \
+                   self.nodes[2].coord[0][0]*(self.nodes[0].coord[1][0]-self.nodes[1].coord[1][0]))*0.5
+        self.M = np.identity(6)*(self.section.material.density*area*self.section.thickness*(1.0/3.0))
 
-		[A,B] = self.calcStrainDisplacementMatrix()
 
-		if calcStrain:
-			self.solutions[sol]['strain']['nodal'][1] = {'strain_tensor': B.dot(u), 
-									'VonMises': 0., 'MaxPrinc': 0., 'MinPrinc': 0., 'MaxShear': 0.}
-			self.solutions[sol]['strain']['nodal'][2] = self.solutions[sol]['strain']['nodal'][1]
-			self.solutions[sol]['strain']['nodal'][3] = self.solutions[sol]['strain']['nodal'][1]
-		if calcStress:
-			self.solutions[sol]['stress']['nodal'][1] = {'stress_tensor': self.section.E.dot(B.dot(u)), 
-									'VonMises': 0., 'MaxPrinc': 0., 'MinPrinc': 0., 'MaxShear': 0.}
-			self.solutions[sol]['stress']['nodal'][2] = self.solutions[sol]['stress']['nodal'][1]
-			self.solutions[sol]['stress']['nodal'][3] = self.solutions[sol]['stress']['nodal'][1]
+    def calcStrain(self,u,calcStrain,calcStress,sol):
+        '''
+    Use the element strain-displacement matrix and 
+    node displacements to find stresses and strains
+    in element at integration points and at nodes.
+    This is the CST (constant strain triangle), so
+    it only has one constant stress/strain for the
+    whole element.
+    '''
+        if calcStrain == True:
+            self.solutions[sol]['strain'] = {'nodal': {}}
+        if calcStress == True:
+            self.solutions[sol]['stress'] = {'nodal': {}}
 
-		if calcStrain == True:
-			e = self.solutions[sol]['strain']['nodal']
-			e[1]['VonMises'] = sqrt(e[1]['strain_tensor'][0]**2 - e[1]['strain_tensor'][0]*e[1]['strain_tensor'][1] + \
-					   e[1]['strain_tensor'][1]**2 + 3*e[1]['strain_tensor'][2]**2)
-			e[1]['MaxPrinc'] = (e[1]['strain_tensor'][0] + e[1]['strain_tensor'][1])/2.0 + \
-						sqrt(((e[1]['strain_tensor'][0] - e[1]['strain_tensor'][1])/2.0)**2 + \
-						e[1]['strain_tensor'][2]**2)
-			e[1]['MinPrinc'] = (e[1]['strain_tensor'][0] + e[1]['strain_tensor'][1])/2.0 - \
-						sqrt(((e[1]['strain_tensor'][0] - e[1]['strain_tensor'][1])/2.0)**2 + \
-						e[1]['strain_tensor'][2]**2)
-			e[1]['MaxShear'] = (e[1]['MaxPrinc']-e[1]['MinPrinc'])/2.0
+        [A,B] = self.calcStrainDisplacementMatrix()
 
-		if calcStress == True:
-			s = self.solutions[sol]['stress']['nodal']
-			s[1]['VonMises'] = sqrt(s[1]['stress_tensor'][0]**2 - s[1]['stress_tensor'][0]*s[1]['stress_tensor'][1] + \
-					   s[1]['stress_tensor'][1]**2 + 3*s[1]['stress_tensor'][2]**2)
-			s[1]['MaxPrinc'] = (s[1]['stress_tensor'][0] + s[1]['stress_tensor'][1])/2.0 + \
-						sqrt(((s[1]['stress_tensor'][0] - s[1]['stress_tensor'][1])/2.0)**2 + \
-						s[1]['stress_tensor'][2]**2)
-			s[1]['MinPrinc'] = (s[1]['stress_tensor'][0] + s[1]['stress_tensor'][1])/2.0 - \
-						sqrt(((s[1]['stress_tensor'][0] - s[1]['stress_tensor'][1])/2.0)**2 + \
-						s[1]['stress_tensor'][2]**2)
-			s[1]['MaxShear'] = (s[1]['MaxPrinc']-s[1]['MinPrinc'])/2.0
+        if calcStrain:
+            self.solutions[sol]['strain']['nodal'][1] = {'strain_tensor': B.dot(u), 
+                                    'VonMises': 0., 'MaxPrinc': 0., 'MinPrinc': 0., 'MaxShear': 0.}
+            self.solutions[sol]['strain']['nodal'][2] = self.solutions[sol]['strain']['nodal'][1]
+            self.solutions[sol]['strain']['nodal'][3] = self.solutions[sol]['strain']['nodal'][1]
+        if calcStress:
+            self.solutions[sol]['stress']['nodal'][1] = {'stress_tensor': self.section.E.dot(B.dot(u)), 
+                                    'VonMises': 0., 'MaxPrinc': 0., 'MinPrinc': 0., 'MaxShear': 0.}
+            self.solutions[sol]['stress']['nodal'][2] = self.solutions[sol]['stress']['nodal'][1]
+            self.solutions[sol]['stress']['nodal'][3] = self.solutions[sol]['stress']['nodal'][1]
+
+        if calcStrain == True:
+            e = self.solutions[sol]['strain']['nodal']
+            e[1]['VonMises'] = sqrt(e[1]['strain_tensor'][0]**2 - e[1]['strain_tensor'][0]*e[1]['strain_tensor'][1] + \
+                       e[1]['strain_tensor'][1]**2 + 3*e[1]['strain_tensor'][2]**2)
+            e[1]['MaxPrinc'] = (e[1]['strain_tensor'][0] + e[1]['strain_tensor'][1])/2.0 + \
+                        sqrt(((e[1]['strain_tensor'][0] - e[1]['strain_tensor'][1])/2.0)**2 + \
+                        e[1]['strain_tensor'][2]**2)
+            e[1]['MinPrinc'] = (e[1]['strain_tensor'][0] + e[1]['strain_tensor'][1])/2.0 - \
+                        sqrt(((e[1]['strain_tensor'][0] - e[1]['strain_tensor'][1])/2.0)**2 + \
+                        e[1]['strain_tensor'][2]**2)
+            e[1]['MaxShear'] = (e[1]['MaxPrinc']-e[1]['MinPrinc'])/2.0
+
+        if calcStress == True:
+            s = self.solutions[sol]['stress']['nodal']
+            s[1]['VonMises'] = sqrt(s[1]['stress_tensor'][0]**2 - s[1]['stress_tensor'][0]*s[1]['stress_tensor'][1] + \
+                       s[1]['stress_tensor'][1]**2 + 3*s[1]['stress_tensor'][2]**2)
+            s[1]['MaxPrinc'] = (s[1]['stress_tensor'][0] + s[1]['stress_tensor'][1])/2.0 + \
+                        sqrt(((s[1]['stress_tensor'][0] - s[1]['stress_tensor'][1])/2.0)**2 + \
+                        s[1]['stress_tensor'][2]**2)
+            s[1]['MinPrinc'] = (s[1]['stress_tensor'][0] + s[1]['stress_tensor'][1])/2.0 - \
+                        sqrt(((s[1]['stress_tensor'][0] - s[1]['stress_tensor'][1])/2.0)**2 + \
+                        s[1]['stress_tensor'][2]**2)
+            s[1]['MaxShear'] = (s[1]['MaxPrinc']-s[1]['MinPrinc'])/2.0
 
 
 
 
 
 class TRI6N(Element):
-	'''
+    '''
 Class for triangular 6-node 2D element.
 Has two active degrees of freedom per node.
 6 nodes gives 12 degrees of freedom total.
 '''
-	def __init__(self,number,sect,nodes,gaussQuad):
-		self.gaussPnts = gaussQuad.tri_p3
-		super(TRI6N,self).__init__(number,sect,nodes)
-		self.EFS = [[1,1,0,0,0,0],]*6
-		self.nodeFreedomSignature()
-		self.type = 'TRI6N'
+    def __init__(self,number,sect,nodes,gaussQuad):
+        self.gaussPnts = gaussQuad.tri_p3
+        super(TRI6N,self).__init__(number,sect,nodes)
+        self.EFS = [[1,1,0,0,0,0],]*6
+        self.nodeFreedomSignature()
+        self.type = 'TRI6N'
 
 
-	def nodeFreedomSignature(self):
-		'''
-	Update node freedom signature for nodes in element.
-	'''
-		for i in range(len(self.nodes)):
-			if self.nodes[i].NFS[0] == 0:
-				self.nodes[i].NFS[0] = 1
-			if self.nodes[i].NFS[1] == 0:
-				self.nodes[i].NFS[1] = 1
+    def nodeFreedomSignature(self):
+        '''
+    Update node freedom signature for nodes in element.
+    '''
+        for i in range(len(self.nodes)):
+            if self.nodes[i].NFS[0] == 0:
+                self.nodes[i].NFS[0] = 1
+            if self.nodes[i].NFS[1] == 0:
+                self.nodes[i].NFS[1] = 1
 
 
-	def calcStrainDisplacementMatrix(self,zeta1,zeta2,zeta3):
-		'''
-	Calculate the B-matrix given specific 
-	shape function coordinates.
-	'''
-		dx4 = self.nodes[3].coord[0][0] - 0.5*(self.nodes[0].coord[0][0] + self.nodes[1].coord[0][0])
-		dx5 = self.nodes[4].coord[0][0] - 0.5*(self.nodes[1].coord[0][0] + self.nodes[2].coord[0][0])
-		dx6 = self.nodes[5].coord[0][0] - 0.5*(self.nodes[2].coord[0][0] + self.nodes[0].coord[0][0])
+    def calcStrainDisplacementMatrix(self,zeta1,zeta2,zeta3):
+        '''
+    Calculate the B-matrix given specific 
+    shape function coordinates.
+    '''
+        dx4 = self.nodes[3].coord[0][0] - 0.5*(self.nodes[0].coord[0][0] + self.nodes[1].coord[0][0])
+        dx5 = self.nodes[4].coord[0][0] - 0.5*(self.nodes[1].coord[0][0] + self.nodes[2].coord[0][0])
+        dx6 = self.nodes[5].coord[0][0] - 0.5*(self.nodes[2].coord[0][0] + self.nodes[0].coord[0][0])
 
-		dy4 = self.nodes[3].coord[1][0] - 0.5*(self.nodes[0].coord[1][0] + self.nodes[1].coord[1][0])
-		dy5 = self.nodes[4].coord[1][0] - 0.5*(self.nodes[1].coord[1][0] + self.nodes[2].coord[1][0])
-		dy6 = self.nodes[5].coord[1][0] - 0.5*(self.nodes[2].coord[1][0] + self.nodes[0].coord[1][0])
+        dy4 = self.nodes[3].coord[1][0] - 0.5*(self.nodes[0].coord[1][0] + self.nodes[1].coord[1][0])
+        dy5 = self.nodes[4].coord[1][0] - 0.5*(self.nodes[1].coord[1][0] + self.nodes[2].coord[1][0])
+        dy6 = self.nodes[5].coord[1][0] - 0.5*(self.nodes[2].coord[1][0] + self.nodes[0].coord[1][0])
 
-		Jx21 = self.nodes[1].coord[0][0] - self.nodes[0].coord[0][0] + 4.0*(dx4*(zeta1-zeta2) + (dx5-dx6)*zeta3)
-		Jx32 = self.nodes[2].coord[0][0] - self.nodes[1].coord[0][0] + 4.0*(dx5*(zeta2-zeta3) + (dx6-dx4)*zeta1)
-		Jx13 = self.nodes[0].coord[0][0] - self.nodes[2].coord[0][0] + 4.0*(dx6*(zeta3-zeta1) + (dx4-dx5)*zeta2)
-		Jy12 = self.nodes[0].coord[1][0] - self.nodes[1].coord[1][0] + 4.0*(dy4*(zeta2-zeta1) + (dy6-dy5)*zeta3)
-		Jy23 = self.nodes[1].coord[1][0] - self.nodes[2].coord[1][0] + 4.0*(dy5*(zeta3-zeta2) + (dy4-dy6)*zeta1)
-		Jy31 = self.nodes[2].coord[1][0] - self.nodes[0].coord[1][0] + 4.0*(dy6*(zeta1-zeta3) + (dy5-dy4)*zeta2)
+        Jx21 = self.nodes[1].coord[0][0] - self.nodes[0].coord[0][0] + 4.0*(dx4*(zeta1-zeta2) + (dx5-dx6)*zeta3)
+        Jx32 = self.nodes[2].coord[0][0] - self.nodes[1].coord[0][0] + 4.0*(dx5*(zeta2-zeta3) + (dx6-dx4)*zeta1)
+        Jx13 = self.nodes[0].coord[0][0] - self.nodes[2].coord[0][0] + 4.0*(dx6*(zeta3-zeta1) + (dx4-dx5)*zeta2)
+        Jy12 = self.nodes[0].coord[1][0] - self.nodes[1].coord[1][0] + 4.0*(dy4*(zeta2-zeta1) + (dy6-dy5)*zeta3)
+        Jy23 = self.nodes[1].coord[1][0] - self.nodes[2].coord[1][0] + 4.0*(dy5*(zeta3-zeta2) + (dy4-dy6)*zeta1)
+        Jy31 = self.nodes[2].coord[1][0] - self.nodes[0].coord[1][0] + 4.0*(dy6*(zeta1-zeta3) + (dy5-dy4)*zeta2)
 
-		detJ = Jx21*Jy31 - Jy12*Jx13
-		invdetJ = 1.0/detJ
+        detJ = Jx21*Jy31 - Jy12*Jx13
+        invdetJ = 1.0/detJ
 
-		dNf_drc = [[invdetJ*(4.0*zeta1-1.0)*Jy23,        invdetJ*(4.0*zeta2-1.0)*Jy31, 
-					invdetJ*(4.0*zeta3-1.0)*Jy12,        invdetJ*4.0*(zeta2*Jy23+zeta1*Jy31),
-					invdetJ*4.0*(zeta3*Jy31+zeta2*Jy12), invdetJ*4.0*(zeta1*Jy12+zeta3*Jy23)],
-				   [invdetJ*(4.0*zeta1-1.0)*Jx32,        invdetJ*(4.0*zeta2-1.0)*Jx13, 
-					invdetJ*(4.0*zeta3-1.0)*Jx21,        invdetJ*4.0*(zeta2*Jx32+zeta1*Jx13),
-					invdetJ*4.0*(zeta3*Jx13+zeta2*Jx21), invdetJ*4.0*(zeta1*Jx21+zeta3*Jx32)]]
+        dNf_drc = [[invdetJ*(4.0*zeta1-1.0)*Jy23,        invdetJ*(4.0*zeta2-1.0)*Jy31, 
+                    invdetJ*(4.0*zeta3-1.0)*Jy12,        invdetJ*4.0*(zeta2*Jy23+zeta1*Jy31),
+                    invdetJ*4.0*(zeta3*Jy31+zeta2*Jy12), invdetJ*4.0*(zeta1*Jy12+zeta3*Jy23)],
+                   [invdetJ*(4.0*zeta1-1.0)*Jx32,        invdetJ*(4.0*zeta2-1.0)*Jx13, 
+                    invdetJ*(4.0*zeta3-1.0)*Jx21,        invdetJ*4.0*(zeta2*Jx32+zeta1*Jx13),
+                    invdetJ*4.0*(zeta3*Jx13+zeta2*Jx21), invdetJ*4.0*(zeta1*Jx21+zeta3*Jx32)]]
 
-		B = [[],[],[]]
-		for l in range(6):
-			B[0].append(dNf_drc[0][l])
-			B[0].append(0.0)
-		for m in range(6):
-			B[1].append(0.0)
-			B[1].append(dNf_drc[1][m])
-		for n in range(6):
-			B[2].append(dNf_drc[1][n])
-			B[2].append(dNf_drc[0][n])
-		B = np.array(B)
+        B = [[],[],[]]
+        for l in range(6):
+            B[0].append(dNf_drc[0][l])
+            B[0].append(0.0)
+        for m in range(6):
+            B[1].append(0.0)
+            B[1].append(dNf_drc[1][m])
+        for n in range(6):
+            B[2].append(dNf_drc[1][n])
+            B[2].append(dNf_drc[0][n])
+        B = np.array(B)
 
-		return [detJ,B]
-
-
-	def calcStiffnessMatrix(self):
-		'''
-	Calculate the element stiffness matrix using
-	isoparametric shape functions and Gauss Quadrature.
-	'''
-		self.K = np.array([[0.0,]*12,]*12)
-		gauss = len(self.gaussPnts)-1
-		zeta1 = 0.0
-		zeta2 = 0.0
-		zeta3 = 0.0
-		w = self.gaussPnts[3]
-		for i in range(gauss):
-			zeta1 = self.gaussPnts[i][0]
-			zeta2 = self.gaussPnts[i][1]
-			zeta3 = self.gaussPnts[i][2]
-
-			[detJ,B] = self.calcStrainDisplacementMatrix(zeta1,zeta2,zeta3)
-
-			self.K = ((B.transpose().dot(self.section.E)).dot(B))*(w*detJ*self.section.thickness*0.5) + self.K
+        return [detJ,B]
 
 
-	def calcMassMatrix(self):
-		'''
-	Calculate the element mass matrix using the
-	lumped mass matrix method.
-	'''
-		area = abs(self.nodes[0].coord[0][0]*(self.nodes[1].coord[1][0]-self.nodes[2].coord[1][0]) + \
-				   self.nodes[1].coord[0][0]*(self.nodes[2].coord[1][0]-self.nodes[0].coord[1][0]) + \
-				   self.nodes[2].coord[0][0]*(self.nodes[0].coord[1][0]-self.nodes[1].coord[1][0]))*0.5
-		self.M = np.identity(12)*(self.section.material.density*area*self.section.thickness*(1.0/6.0))
+    def calcStiffnessMatrix(self):
+        '''
+    Calculate the element stiffness matrix using
+    isoparametric shape functions and Gauss Quadrature.
+    '''
+        self.K = np.array([[0.0,]*12,]*12)
+        gauss = len(self.gaussPnts)-1
+        zeta1 = 0.0
+        zeta2 = 0.0
+        zeta3 = 0.0
+        w = self.gaussPnts[3]
+        for i in range(gauss):
+            zeta1 = self.gaussPnts[i][0]
+            zeta2 = self.gaussPnts[i][1]
+            zeta3 = self.gaussPnts[i][2]
+
+            [detJ,B] = self.calcStrainDisplacementMatrix(zeta1,zeta2,zeta3)
+
+            self.K = ((B.transpose().dot(self.section.E)).dot(B))*(w*detJ*self.section.thickness*0.5) + self.K
 
 
-	def calcStrain(self,u,calcStrain,calcStress,sol):
-		'''
-	Use the element strain-displacement matrix and 
-	node displacements to find stresses and strains
-	in element at integration points and at nodes.
-	'''
-		if calcStrain == True:
-			self.solutions[sol]['strain'] = {'int_points': {}, 'nodal': {}}
-		if calcStress == True:
-			self.solutions[sol]['stress'] = {'int_points': {}, 'nodal': {}}
+    def calcMassMatrix(self):
+        '''
+    Calculate the element mass matrix using the
+    lumped mass matrix method.
+    '''
+        area = abs(self.nodes[0].coord[0][0]*(self.nodes[1].coord[1][0]-self.nodes[2].coord[1][0]) + \
+                   self.nodes[1].coord[0][0]*(self.nodes[2].coord[1][0]-self.nodes[0].coord[1][0]) + \
+                   self.nodes[2].coord[0][0]*(self.nodes[0].coord[1][0]-self.nodes[1].coord[1][0]))*0.5
+        self.M = np.identity(12)*(self.section.material.density*area*self.section.thickness*(1.0/6.0))
 
-		gauss = len(self.gaussPnts)-1
-		ngauss = gauss
-		nodal = 6
 
-		zeta1 = 0.0
-		zeta2 = 0.0
-		zeta3 = 0.0
+    def calcStrain(self,u,calcStrain,calcStress,sol):
+        '''
+    Use the element strain-displacement matrix and 
+    node displacements to find stresses and strains
+    in element at integration points and at nodes.
+    '''
+        if calcStrain == True:
+            self.solutions[sol]['strain'] = {'int_points': {}, 'nodal': {}}
+        if calcStress == True:
+            self.solutions[sol]['stress'] = {'int_points': {}, 'nodal': {}}
 
-		for i in range(gauss):
-			zeta1 = self.gaussPnts[i][0]
-			zeta2 = self.gaussPnts[i][1]
-			zeta3 = self.gaussPnts[i][2]
+        gauss = len(self.gaussPnts)-1
+        ngauss = gauss
+        nodal = 6
 
-			[detJ,B] = self.calcStrainDisplacementMatrix(zeta1,zeta2,zeta3)
+        zeta1 = 0.0
+        zeta2 = 0.0
+        zeta3 = 0.0
 
-			if calcStrain:
-				self.solutions[sol]['strain']['int_points'][i+1] = {'strain_tensor': B.dot(u), 
-											'VonMises': 0., 'MaxPrinc': 0., 'MinPrinc': 0., 'MaxShear': 0.}
-			if calcStress:
-				self.solutions[sol]['stress']['int_points'][i+1] = {'stress_tensor': self.section.E.dot(B.dot(u)), 
-											'VonMises': 0., 'MaxPrinc': 0., 'MinPrinc': 0., 'MaxShear': 0.}
-		
-		zeta1zeta2zeta3 = [[ 1.0, 0.0, 0.0], [ 0.0, 1.0, 0.0], [ 0.0, 0.0, 1.0],
-						   [ 0.5, 0.5, 0.0], [ 0.0, 0.5, 0.5], [ 0.5, 0.0, 0.5]]
-		for j in range(nodal):
-			zeta1 = zeta1zeta2zeta3[j][0]
-			zeta2 = zeta1zeta2zeta3[j][1]
-			zeta3 = zeta1zeta2zeta3[j][2]
+        for i in range(gauss):
+            zeta1 = self.gaussPnts[i][0]
+            zeta2 = self.gaussPnts[i][1]
+            zeta3 = self.gaussPnts[i][2]
 
-			[detJ,B] = self.calcStrainDisplacementMatrix(zeta1,zeta2,zeta3)
+            [detJ,B] = self.calcStrainDisplacementMatrix(zeta1,zeta2,zeta3)
 
-			if calcStrain:
-				self.solutions[sol]['strain']['nodal'][j+1] = {'strain_tensor': B.dot(u), 
-									'VonMises': 0., 'MaxPrinc': 0., 'MinPrinc': 0., 'MaxShear': 0.}
-			if calcStress:
-				self.solutions[sol]['stress']['nodal'][j+1] = {'stress_tensor': self.section.E.dot(B.dot(u)), 
-									'VonMises': 0., 'MaxPrinc': 0., 'MinPrinc': 0., 'MaxShear': 0.}
+            if calcStrain:
+                self.solutions[sol]['strain']['int_points'][i+1] = {'strain_tensor': B.dot(u), 
+                                            'VonMises': 0., 'MaxPrinc': 0., 'MinPrinc': 0., 'MaxShear': 0.}
+            if calcStress:
+                self.solutions[sol]['stress']['int_points'][i+1] = {'stress_tensor': self.section.E.dot(B.dot(u)), 
+                                            'VonMises': 0., 'MaxPrinc': 0., 'MinPrinc': 0., 'MaxShear': 0.}
+        
+        zeta1zeta2zeta3 = [[ 1.0, 0.0, 0.0], [ 0.0, 1.0, 0.0], [ 0.0, 0.0, 1.0],
+                           [ 0.5, 0.5, 0.0], [ 0.0, 0.5, 0.5], [ 0.5, 0.0, 0.5]]
+        for j in range(nodal):
+            zeta1 = zeta1zeta2zeta3[j][0]
+            zeta2 = zeta1zeta2zeta3[j][1]
+            zeta3 = zeta1zeta2zeta3[j][2]
 
-		if calcStrain == True:
-			e = self.solutions[sol]['strain']['int_points']
-			for i in range(ngauss):
-				e[i+1]['VonMises'] = sqrt(e[i+1]['strain_tensor'][0]**2 - e[i+1]['strain_tensor'][0]*e[i+1]['strain_tensor'][1] + \
-						   e[i+1]['strain_tensor'][1]**2 + 3*e[i+1]['strain_tensor'][2]**2)
-				e[i+1]['MaxPrinc'] = (e[i+1]['strain_tensor'][0] + e[i+1]['strain_tensor'][1])/2.0 + \
-							sqrt(((e[i+1]['strain_tensor'][0] - e[i+1]['strain_tensor'][1])/2.0)**2 + \
-							e[i+1]['strain_tensor'][2]**2)
-				e[i+1]['MinPrinc'] = (e[i+1]['strain_tensor'][0] + e[i+1]['strain_tensor'][1])/2.0 - \
-							sqrt(((e[i+1]['strain_tensor'][0] - e[i+1]['strain_tensor'][1])/2.0)**2 + \
-							e[i+1]['strain_tensor'][2]**2)
-				e[i+1]['MaxShear'] = (e[i+1]['MaxPrinc']-e[i+1]['MinPrinc'])/2.0
-			e = self.solutions[sol]['strain']['nodal']
-			for i in range(nodal):
-				e[i+1]['VonMises'] = sqrt(e[i+1]['strain_tensor'][0]**2 - e[i+1]['strain_tensor'][0]*e[i+1]['strain_tensor'][1] + \
-						   e[i+1]['strain_tensor'][1]**2 + 3*e[i+1]['strain_tensor'][2]**2)
-				e[i+1]['MaxPrinc'] = (e[i+1]['strain_tensor'][0] + e[i+1]['strain_tensor'][1])/2.0 + \
-							sqrt(((e[i+1]['strain_tensor'][0] - e[i+1]['strain_tensor'][1])/2.0)**2 + \
-							e[i+1]['strain_tensor'][2]**2)
-				e[i+1]['MinPrinc'] = (e[i+1]['strain_tensor'][0] + e[i+1]['strain_tensor'][1])/2.0 - \
-							sqrt(((e[i+1]['strain_tensor'][0] - e[i+1]['strain_tensor'][1])/2.0)**2 + \
-							e[i+1]['strain_tensor'][2]**2)
-				e[i+1]['MaxShear'] = (e[i+1]['MaxPrinc']-e[i+1]['MinPrinc'])/2.0
+            [detJ,B] = self.calcStrainDisplacementMatrix(zeta1,zeta2,zeta3)
 
-		if calcStress == True:
-			s = self.solutions[sol]['stress']['int_points']
-			for i in range(ngauss):
-				s[i+1]['VonMises'] = sqrt(s[i+1]['stress_tensor'][0]**2 - s[i+1]['stress_tensor'][0]*s[i+1]['stress_tensor'][1] + \
-						   s[i+1]['stress_tensor'][1]**2 + 3*s[i+1]['stress_tensor'][2]**2)
-				s[i+1]['MaxPrinc'] = (s[i+1]['stress_tensor'][0] + s[i+1]['stress_tensor'][1])/2.0 + \
-							sqrt(((s[i+1]['stress_tensor'][0] - s[i+1]['stress_tensor'][1])/2.0)**2 + \
-							s[i+1]['stress_tensor'][2]**2)
-				s[i+1]['MinPrinc'] = (s[i+1]['stress_tensor'][0] + s[i+1]['stress_tensor'][1])/2.0 - \
-							sqrt(((s[i+1]['stress_tensor'][0] - s[i+1]['stress_tensor'][1])/2.0)**2 + \
-							s[i+1]['stress_tensor'][2]**2)
-				s[i+1]['MaxShear'] = (s[i+1]['MaxPrinc']-s[i+1]['MinPrinc'])/2.0
-			s = self.solutions[sol]['stress']['nodal']
-			for i in range(nodal):
-				s[i+1]['VonMises'] = sqrt(s[i+1]['stress_tensor'][0]**2 - s[i+1]['stress_tensor'][0]*s[i+1]['stress_tensor'][1] + \
-						   s[i+1]['stress_tensor'][1]**2 + 3*s[i+1]['stress_tensor'][2]**2)
-				s[i+1]['MaxPrinc'] = (s[i+1]['stress_tensor'][0] + s[i+1]['stress_tensor'][1])/2.0 + \
-							sqrt(((s[i+1]['stress_tensor'][0] - s[i+1]['stress_tensor'][1])/2.0)**2 + \
-							s[i+1]['stress_tensor'][2]**2)
-				s[i+1]['MinPrinc'] = (s[i+1]['stress_tensor'][0] + s[i+1]['stress_tensor'][1])/2.0 - \
-							sqrt(((s[i+1]['stress_tensor'][0] - s[i+1]['stress_tensor'][1])/2.0)**2 + \
-							s[i+1]['stress_tensor'][2]**2)
-				s[i+1]['MaxShear'] = (s[i+1]['MaxPrinc']-s[i+1]['MinPrinc'])/2.0
+            if calcStrain:
+                self.solutions[sol]['strain']['nodal'][j+1] = {'strain_tensor': B.dot(u), 
+                                    'VonMises': 0., 'MaxPrinc': 0., 'MinPrinc': 0., 'MaxShear': 0.}
+            if calcStress:
+                self.solutions[sol]['stress']['nodal'][j+1] = {'stress_tensor': self.section.E.dot(B.dot(u)), 
+                                    'VonMises': 0., 'MaxPrinc': 0., 'MinPrinc': 0., 'MaxShear': 0.}
+
+        if calcStrain == True:
+            e = self.solutions[sol]['strain']['int_points']
+            for i in range(ngauss):
+                e[i+1]['VonMises'] = sqrt(e[i+1]['strain_tensor'][0]**2 - e[i+1]['strain_tensor'][0]*e[i+1]['strain_tensor'][1] + \
+                           e[i+1]['strain_tensor'][1]**2 + 3*e[i+1]['strain_tensor'][2]**2)
+                e[i+1]['MaxPrinc'] = (e[i+1]['strain_tensor'][0] + e[i+1]['strain_tensor'][1])/2.0 + \
+                            sqrt(((e[i+1]['strain_tensor'][0] - e[i+1]['strain_tensor'][1])/2.0)**2 + \
+                            e[i+1]['strain_tensor'][2]**2)
+                e[i+1]['MinPrinc'] = (e[i+1]['strain_tensor'][0] + e[i+1]['strain_tensor'][1])/2.0 - \
+                            sqrt(((e[i+1]['strain_tensor'][0] - e[i+1]['strain_tensor'][1])/2.0)**2 + \
+                            e[i+1]['strain_tensor'][2]**2)
+                e[i+1]['MaxShear'] = (e[i+1]['MaxPrinc']-e[i+1]['MinPrinc'])/2.0
+            e = self.solutions[sol]['strain']['nodal']
+            for i in range(nodal):
+                e[i+1]['VonMises'] = sqrt(e[i+1]['strain_tensor'][0]**2 - e[i+1]['strain_tensor'][0]*e[i+1]['strain_tensor'][1] + \
+                           e[i+1]['strain_tensor'][1]**2 + 3*e[i+1]['strain_tensor'][2]**2)
+                e[i+1]['MaxPrinc'] = (e[i+1]['strain_tensor'][0] + e[i+1]['strain_tensor'][1])/2.0 + \
+                            sqrt(((e[i+1]['strain_tensor'][0] - e[i+1]['strain_tensor'][1])/2.0)**2 + \
+                            e[i+1]['strain_tensor'][2]**2)
+                e[i+1]['MinPrinc'] = (e[i+1]['strain_tensor'][0] + e[i+1]['strain_tensor'][1])/2.0 - \
+                            sqrt(((e[i+1]['strain_tensor'][0] - e[i+1]['strain_tensor'][1])/2.0)**2 + \
+                            e[i+1]['strain_tensor'][2]**2)
+                e[i+1]['MaxShear'] = (e[i+1]['MaxPrinc']-e[i+1]['MinPrinc'])/2.0
+
+        if calcStress == True:
+            s = self.solutions[sol]['stress']['int_points']
+            for i in range(ngauss):
+                s[i+1]['VonMises'] = sqrt(s[i+1]['stress_tensor'][0]**2 - s[i+1]['stress_tensor'][0]*s[i+1]['stress_tensor'][1] + \
+                           s[i+1]['stress_tensor'][1]**2 + 3*s[i+1]['stress_tensor'][2]**2)
+                s[i+1]['MaxPrinc'] = (s[i+1]['stress_tensor'][0] + s[i+1]['stress_tensor'][1])/2.0 + \
+                            sqrt(((s[i+1]['stress_tensor'][0] - s[i+1]['stress_tensor'][1])/2.0)**2 + \
+                            s[i+1]['stress_tensor'][2]**2)
+                s[i+1]['MinPrinc'] = (s[i+1]['stress_tensor'][0] + s[i+1]['stress_tensor'][1])/2.0 - \
+                            sqrt(((s[i+1]['stress_tensor'][0] - s[i+1]['stress_tensor'][1])/2.0)**2 + \
+                            s[i+1]['stress_tensor'][2]**2)
+                s[i+1]['MaxShear'] = (s[i+1]['MaxPrinc']-s[i+1]['MinPrinc'])/2.0
+            s = self.solutions[sol]['stress']['nodal']
+            for i in range(nodal):
+                s[i+1]['VonMises'] = sqrt(s[i+1]['stress_tensor'][0]**2 - s[i+1]['stress_tensor'][0]*s[i+1]['stress_tensor'][1] + \
+                           s[i+1]['stress_tensor'][1]**2 + 3*s[i+1]['stress_tensor'][2]**2)
+                s[i+1]['MaxPrinc'] = (s[i+1]['stress_tensor'][0] + s[i+1]['stress_tensor'][1])/2.0 + \
+                            sqrt(((s[i+1]['stress_tensor'][0] - s[i+1]['stress_tensor'][1])/2.0)**2 + \
+                            s[i+1]['stress_tensor'][2]**2)
+                s[i+1]['MinPrinc'] = (s[i+1]['stress_tensor'][0] + s[i+1]['stress_tensor'][1])/2.0 - \
+                            sqrt(((s[i+1]['stress_tensor'][0] - s[i+1]['stress_tensor'][1])/2.0)**2 + \
+                            s[i+1]['stress_tensor'][2]**2)
+                s[i+1]['MaxShear'] = (s[i+1]['MaxPrinc']-s[i+1]['MinPrinc'])/2.0
 
 
 
 
 
 class QUAD4N(Element):
-	'''
+    '''
 Class for quadrilateral 4-node 2D element.
 Has two active degrees of freedom per node.
 4 nodes gives 8 degrees of freedom total.
 '''
-	def __init__(self,number,sect,nodes,gaussQuad,reducedIntegration=False):
-		if reducedIntegration:
-			self.gaussPnts = gaussQuad.quad_p1
-			self.reducedIntegration = True
-		else:
-			self.gaussPnts = gaussQuad.quad_p2
-			self.reducedIntegration = False
-		super(QUAD4N,self).__init__(number,sect,nodes)
-		self.EFS = [[1,1,0,0,0,0],]*4
-		self.nodeFreedomSignature()
-		self.type = 'QUAD4N'
+    def __init__(self,number,sect,nodes,gaussQuad,reducedIntegration=False):
+        if reducedIntegration:
+            self.gaussPnts = gaussQuad.quad_p1
+            self.reducedIntegration = True
+        else:
+            self.gaussPnts = gaussQuad.quad_p2
+            self.reducedIntegration = False
+        super(QUAD4N,self).__init__(number,sect,nodes)
+        self.EFS = [[1,1,0,0,0,0],]*4
+        self.nodeFreedomSignature()
+        self.type = 'QUAD4N'
 
 
-	def nodeFreedomSignature(self):
-		'''
-	Update node freedom signature for nodes in element.
-	'''
-		for i in range(len(self.nodes)):
-			if self.nodes[i].NFS[0] == 0:
-				self.nodes[i].NFS[0] = 1
-			if self.nodes[i].NFS[1] == 0:
-				self.nodes[i].NFS[1] = 1
+    def nodeFreedomSignature(self):
+        '''
+    Update node freedom signature for nodes in element.
+    '''
+        for i in range(len(self.nodes)):
+            if self.nodes[i].NFS[0] == 0:
+                self.nodes[i].NFS[0] = 1
+            if self.nodes[i].NFS[1] == 0:
+                self.nodes[i].NFS[1] = 1
 
 
-	def calcStrainDisplacementMatrix(self,ksi,eta):
-		'''
-	Calculate the B-matrix given specific
-	shape function coordinates.
-	'''
-		dNf_dqc = np.array([[-(1.0-eta)/4.0, (1.0-eta)/4.0, (1.0+eta)/4.0, -(1.0+eta)/4.0],
-				   			[-(1.0-ksi)/4.0, -(1.0+ksi)/4.0, (1.0+ksi)/4.0, (1.0-ksi)/4.0]])
+    def calcStrainDisplacementMatrix(self,ksi,eta):
+        '''
+    Calculate the B-matrix given specific
+    shape function coordinates.
+    '''
+        dNf_dqc = np.array([[-(1.0-eta)/4.0, (1.0-eta)/4.0, (1.0+eta)/4.0, -(1.0+eta)/4.0],
+                            [-(1.0-ksi)/4.0, -(1.0+ksi)/4.0, (1.0+ksi)/4.0, (1.0-ksi)/4.0]])
 
-		J = dNf_dqc.dot(np.array([[self.nodes[0].coord[0][0],self.nodes[0].coord[1][0]],
-								  [self.nodes[1].coord[0][0],self.nodes[1].coord[1][0]],
-								  [self.nodes[2].coord[0][0],self.nodes[2].coord[1][0]],
-								  [self.nodes[3].coord[0][0],self.nodes[3].coord[1][0]]]))
+        J = dNf_dqc.dot(np.array([[self.nodes[0].coord[0][0],self.nodes[0].coord[1][0]],
+                                  [self.nodes[1].coord[0][0],self.nodes[1].coord[1][0]],
+                                  [self.nodes[2].coord[0][0],self.nodes[2].coord[1][0]],
+                                  [self.nodes[3].coord[0][0],self.nodes[3].coord[1][0]]]))
 
-		detJ = J[0][0]*J[1][1] - J[0][1]*J[1][0]
-		invJ = np.array([[(1.0/detJ)*J[1][1],-(1.0/detJ)*J[0][1]],
-						 [-(1.0/detJ)*J[1][0],(1.0/detJ)*J[0][0]]])
+        detJ = J[0][0]*J[1][1] - J[0][1]*J[1][0]
+        invJ = np.array([[(1.0/detJ)*J[1][1],-(1.0/detJ)*J[0][1]],
+                         [-(1.0/detJ)*J[1][0],(1.0/detJ)*J[0][0]]])
 
-		dNf_drc = invJ.dot(dNf_dqc)
+        dNf_drc = invJ.dot(dNf_dqc)
 
-		B = [[],[],[]]
-		for l in range(4):
-			B[0].append(dNf_drc[0][l])
-			B[0].append(0.0)
-		for m in range(4):
-			B[1].append(0.0)
-			B[1].append(dNf_drc[1][m])
-		for n in range(4):
-			B[2].append(dNf_drc[1][n])
-			B[2].append(dNf_drc[0][n])
-		B = np.array(B)
-		
-		return [detJ,B]
-
-
-	def hourGlassControl(self):
-		'''
-	Apply hourglass control. NOT READY TO USE!!!
-
-	Method taken from "A UNIFORM STRAIN HEXAHEDRON 
-	AND QUADRILATERAL WITH ORTHOGONAL HOURGLASS CONTROL"
-	by D. P. FLANAGAN AND T. BELYTSCHKO
-	'''
-		x1 = self.nodes[0].coord[0][0]
-		x2 = self.nodes[1].coord[0][0]
-		x3 = self.nodes[2].coord[0][0]
-		x4 = self.nodes[3].coord[0][0]
-		y1 = self.nodes[0].coord[1][0]
-		y2 = self.nodes[1].coord[1][0]
-		y3 = self.nodes[2].coord[1][0]
-		y4 = self.nodes[3].coord[1][0]
-
-		A = 0.5*((x3-x1)*(y4-y2) + (x2-x4)*(y3-y1))
-		print('A:', A)
-		B = 0.5*np.array([[y2-y4, y3-y1, y4-y2, y1-y3],
-						  [x4-x2, x1-x3, x2-x4, x3-x1]])
-		print('B:', B.shape)
-		print(B)		
-		HG_shape = (0.25/A)*np.array([[x2*(y3-y4) + x3*(y4-y2) + x4*(y2-y3)],
-									  [x3*(y1-y4) + x4*(y3-y1) + x1*(y4-y3)],
-									  [x4*(y1-y2) + x1*(y2-y4) + x2*(y4-y1)],
-									  [x1*(y3-y2) + x2*(y1-y3) + x3*(y2-y1)]])
-		
-		k = 0.01 # 0.01, 0.125, 0.5
-		h = self.section.thickness
-		G = self.section.material.shearMod
-		p = self.section.material.density
-		K = self.section.material.elastMod/(3*(1-2*self.section.material.poisson))
-		print('bulk modulus:', K)
-		dt = A*np.sqrt(p/((K+G+G)*np.multiply(B,B)))
-		print('dt:', dt)
-
-		v = dt[0][0]*np.array([[1., 1.],
-							   [1., 1.],
-							   [1., 1.],
-							   [1., 1.]])
-		print('v:', v)
-
-		q = 0.5*np.multiply(v,HG_shape)
-		print('q:', q.shape)
-		print(q)
-
-		Q = q.dot(0.5*k*h*(K+G+G)*np.multiply(B,B))
-		print('Q:', Q.shape)
-		print(Q)
-		print('HG_shape:', HG_shape.shape)
-		print(HG_shape)
-		
-		fHG_res = 0.5*np.multiply(Q,HG_shape)
-		print('fHG_res:', fHG_res.shape)
-		print(fHG_res)
-		
-		return fHG_res
+        B = [[],[],[]]
+        for l in range(4):
+            B[0].append(dNf_drc[0][l])
+            B[0].append(0.0)
+        for m in range(4):
+            B[1].append(0.0)
+            B[1].append(dNf_drc[1][m])
+        for n in range(4):
+            B[2].append(dNf_drc[1][n])
+            B[2].append(dNf_drc[0][n])
+        B = np.array(B)
+        
+        return [detJ,B]
 
 
-	def calcStiffnessMatrix(self):
-		'''
-	Calculate the element stiffness matrix using
-	isoparametric shape functions and Gauss Quadrature.
-	'''
-		self.K = np.array([[0.0,]*8,]*8)
-		gauss = len(self.gaussPnts)
+    def hourGlassControl(self):
+        '''
+    Apply hourglass control. NOT READY TO USE!!!
 
-		ksi = 0.0
-		eta = 0.0
-		w_i = 0.0
-		w_j = 0.0
+    Method taken from "A UNIFORM STRAIN HEXAHEDRON 
+    AND QUADRILATERAL WITH ORTHOGONAL HOURGLASS CONTROL"
+    by D. P. FLANAGAN AND T. BELYTSCHKO
+    '''
+        x1 = self.nodes[0].coord[0][0]
+        x2 = self.nodes[1].coord[0][0]
+        x3 = self.nodes[2].coord[0][0]
+        x4 = self.nodes[3].coord[0][0]
+        y1 = self.nodes[0].coord[1][0]
+        y2 = self.nodes[1].coord[1][0]
+        y3 = self.nodes[2].coord[1][0]
+        y4 = self.nodes[3].coord[1][0]
 
-		for i in range(gauss):
-			ksi = self.gaussPnts[i][0]
-			w_i = self.gaussPnts[i][1]
+        A = 0.5*((x3-x1)*(y4-y2) + (x2-x4)*(y3-y1))
+        print('A:', A)
+        B = 0.5*np.array([[y2-y4, y3-y1, y4-y2, y1-y3],
+                          [x4-x2, x1-x3, x2-x4, x3-x1]])
+        print('B:', B.shape)
+        print(B)		
+        HG_shape = (0.25/A)*np.array([[x2*(y3-y4) + x3*(y4-y2) + x4*(y2-y3)],
+                                      [x3*(y1-y4) + x4*(y3-y1) + x1*(y4-y3)],
+                                      [x4*(y1-y2) + x1*(y2-y4) + x2*(y4-y1)],
+                                      [x1*(y3-y2) + x2*(y1-y3) + x3*(y2-y1)]])
+        
+        k = 0.01 # 0.01, 0.125, 0.5
+        h = self.section.thickness
+        G = self.section.material.shearMod
+        p = self.section.material.density
+        K = self.section.material.elastMod/(3*(1-2*self.section.material.poisson))
+        print('bulk modulus:', K)
+        dt = A*np.sqrt(p/((K+G+G)*np.multiply(B,B)))
+        print('dt:', dt)
 
-			for j in range(gauss):
-				eta = self.gaussPnts[j][0]
-				w_j = self.gaussPnts[j][1]
+        v = dt[0][0]*np.array([[1., 1.],
+                               [1., 1.],
+                               [1., 1.],
+                               [1., 1.]])
+        print('v:', v)
 
-				[detJ,B] = self.calcStrainDisplacementMatrix(ksi,eta)
-				self.K = ((B.transpose().dot(self.section.E)).dot(B))*(w_i*w_j*detJ*self.section.thickness) + self.K
+        q = 0.5*np.multiply(v,HG_shape)
+        print('q:', q.shape)
+        print(q)
+
+        Q = q.dot(0.5*k*h*(K+G+G)*np.multiply(B,B))
+        print('Q:', Q.shape)
+        print(Q)
+        print('HG_shape:', HG_shape.shape)
+        print(HG_shape)
+        
+        fHG_res = 0.5*np.multiply(Q,HG_shape)
+        print('fHG_res:', fHG_res.shape)
+        print(fHG_res)
+        
+        return fHG_res
 
 
-	def calcMassMatrix(self):
-		'''
-	Calculate the element mass matrix using the
-	lumped mass matrix method.
-	'''
-		area = abs(self.nodes[0].coord[0][0]*(self.nodes[1].coord[1][0]-self.nodes[3].coord[1][0]) + \
-				   self.nodes[1].coord[0][0]*(self.nodes[3].coord[1][0]-self.nodes[0].coord[1][0]) + \
-				   self.nodes[3].coord[0][0]*(self.nodes[0].coord[1][0]-self.nodes[1].coord[1][0]))*0.5 + \
-			   abs(self.nodes[1].coord[0][0]*(self.nodes[2].coord[1][0]-self.nodes[3].coord[1][0]) + \
-				   self.nodes[2].coord[0][0]*(self.nodes[3].coord[1][0]-self.nodes[1].coord[1][0]) + \
-				   self.nodes[3].coord[0][0]*(self.nodes[1].coord[1][0]-self.nodes[2].coord[1][0]))*0.5
-		self.M = np.identity(8)*(self.section.material.density*area*self.section.thickness*0.25)
+    def calcStiffnessMatrix(self):
+        '''
+    Calculate the element stiffness matrix using
+    isoparametric shape functions and Gauss Quadrature.
+    '''
+        self.K = np.array([[0.0,]*8,]*8)
+        gauss = len(self.gaussPnts)
+
+        ksi = 0.0
+        eta = 0.0
+        w_i = 0.0
+        w_j = 0.0
+
+        for i in range(gauss):
+            ksi = self.gaussPnts[i][0]
+            w_i = self.gaussPnts[i][1]
+
+            for j in range(gauss):
+                eta = self.gaussPnts[j][0]
+                w_j = self.gaussPnts[j][1]
+
+                [detJ,B] = self.calcStrainDisplacementMatrix(ksi,eta)
+                self.K = ((B.transpose().dot(self.section.E)).dot(B))*(w_i*w_j*detJ*self.section.thickness) + self.K
 
 
-	def calcStrain(self,u,calcStrain,calcStress,sol):
-		'''
-	Use the element strain-displacement matrix and 
-	node displacements to find stresses and strains
-	in element at integration points and at nodes.
-	'''
-		if calcStrain == True:
-			self.solutions[sol]['strain'] = {'int_points': {}, 'nodal': {}}
-		if calcStress == True:
-			self.solutions[sol]['stress'] = {'int_points': {}, 'nodal': {}}
+    def calcMassMatrix(self):
+        '''
+    Calculate the element mass matrix using the
+    lumped mass matrix method.
+    '''
+        area = abs(self.nodes[0].coord[0][0]*(self.nodes[1].coord[1][0]-self.nodes[3].coord[1][0]) + \
+                   self.nodes[1].coord[0][0]*(self.nodes[3].coord[1][0]-self.nodes[0].coord[1][0]) + \
+                   self.nodes[3].coord[0][0]*(self.nodes[0].coord[1][0]-self.nodes[1].coord[1][0]))*0.5 + \
+               abs(self.nodes[1].coord[0][0]*(self.nodes[2].coord[1][0]-self.nodes[3].coord[1][0]) + \
+                   self.nodes[2].coord[0][0]*(self.nodes[3].coord[1][0]-self.nodes[1].coord[1][0]) + \
+                   self.nodes[3].coord[0][0]*(self.nodes[1].coord[1][0]-self.nodes[2].coord[1][0]))*0.5
+        self.M = np.identity(8)*(self.section.material.density*area*self.section.thickness*0.25)
 
-		gauss = len(self.gaussPnts)
-		ngauss = gauss*gauss
-		nodal = 4
 
-		ksi = 0.0
-		eta = 0.0
-		w_i = 0.0
-		w_j = 0.0
+    def calcStrain(self,u,calcStrain,calcStress,sol):
+        '''
+    Use the element strain-displacement matrix and 
+    node displacements to find stresses and strains
+    in element at integration points and at nodes.
+    '''
+        if calcStrain == True:
+            self.solutions[sol]['strain'] = {'int_points': {}, 'nodal': {}}
+        if calcStress == True:
+            self.solutions[sol]['stress'] = {'int_points': {}, 'nodal': {}}
 
-		k = 1
-		for i in range(gauss):
-			ksi = self.gaussPnts[i][0]
-			w_i = self.gaussPnts[i][1]
-			for j in range(gauss):
-				eta = self.gaussPnts[j][0]
-				w_j = self.gaussPnts[j][1]
+        gauss = len(self.gaussPnts)
+        ngauss = gauss*gauss
+        nodal = 4
 
-				[detJ,B] = self.calcStrainDisplacementMatrix(ksi,eta)
+        ksi = 0.0
+        eta = 0.0
+        w_i = 0.0
+        w_j = 0.0
 
-				if calcStrain:
-					self.solutions[sol]['strain']['int_points'][k] = {'strain_tensor': B.dot(u), 
-											'VonMises': 0., 'MaxPrinc': 0., 'MinPrinc': 0., 'MaxShear': 0.}
-				if calcStress:
-					self.solutions[sol]['stress']['int_points'][k] = {'stress_tensor': self.section.E.dot(B.dot(u)), 
-											'VonMises': 0., 'MaxPrinc': 0., 'MinPrinc': 0., 'MaxShear': 0.}
-				k += 1
-		
-		ksieta = [[-1.,-1.], [ 1.,-1.], [ 1., 1.], [-1., 1.]]
-		for j in range(nodal):
-			ksi = ksieta[j][0]
-			eta = ksieta[j][1]
+        k = 1
+        for i in range(gauss):
+            ksi = self.gaussPnts[i][0]
+            w_i = self.gaussPnts[i][1]
+            for j in range(gauss):
+                eta = self.gaussPnts[j][0]
+                w_j = self.gaussPnts[j][1]
 
-			[detJ,B] = self.calcStrainDisplacementMatrix(ksi,eta)
+                [detJ,B] = self.calcStrainDisplacementMatrix(ksi,eta)
 
-			if calcStrain:
-				self.solutions[sol]['strain']['nodal'][j+1] = {'strain_tensor': B.dot(u), 
-									'VonMises': 0., 'MaxPrinc': 0., 'MinPrinc': 0., 'MaxShear': 0.}
-			if calcStress:
-				self.solutions[sol]['stress']['nodal'][j+1] = {'stress_tensor': self.section.E.dot(B.dot(u)), 
-									'VonMises': 0., 'MaxPrinc': 0., 'MinPrinc': 0., 'MaxShear': 0.}
+                if calcStrain:
+                    self.solutions[sol]['strain']['int_points'][k] = {'strain_tensor': B.dot(u), 
+                                            'VonMises': 0., 'MaxPrinc': 0., 'MinPrinc': 0., 'MaxShear': 0.}
+                if calcStress:
+                    self.solutions[sol]['stress']['int_points'][k] = {'stress_tensor': self.section.E.dot(B.dot(u)), 
+                                            'VonMises': 0., 'MaxPrinc': 0., 'MinPrinc': 0., 'MaxShear': 0.}
+                k += 1
+        
+        ksieta = [[-1.,-1.], [ 1.,-1.], [ 1., 1.], [-1., 1.]]
+        for j in range(nodal):
+            ksi = ksieta[j][0]
+            eta = ksieta[j][1]
 
-		if calcStrain == True:
-			e = self.solutions[sol]['strain']['int_points']
-			for i in range(ngauss):
-				e[i+1]['VonMises'] = sqrt(e[i+1]['strain_tensor'][0]**2 - e[i+1]['strain_tensor'][0]*e[i+1]['strain_tensor'][1] + \
-						   e[i+1]['strain_tensor'][1]**2 + 3*e[i+1]['strain_tensor'][2]**2)
-				e[i+1]['MaxPrinc'] = (e[i+1]['strain_tensor'][0] + e[i+1]['strain_tensor'][1])/2.0 + \
-							sqrt(((e[i+1]['strain_tensor'][0] - e[i+1]['strain_tensor'][1])/2.0)**2 + \
-							e[i+1]['strain_tensor'][2]**2)
-				e[i+1]['MinPrinc'] = (e[i+1]['strain_tensor'][0] + e[i+1]['strain_tensor'][1])/2.0 - \
-							sqrt(((e[i+1]['strain_tensor'][0] - e[i+1]['strain_tensor'][1])/2.0)**2 + \
-							e[i+1]['strain_tensor'][2]**2)
-				e[i+1]['MaxShear'] = (e[i+1]['MaxPrinc']-e[i+1]['MinPrinc'])/2.0
-			e = self.solutions[sol]['strain']['nodal']
-			for i in range(nodal):
-				e[i+1]['VonMises'] = sqrt(e[i+1]['strain_tensor'][0]**2 - e[i+1]['strain_tensor'][0]*e[i+1]['strain_tensor'][1] + \
-						   e[i+1]['strain_tensor'][1]**2 + 3*e[i+1]['strain_tensor'][2]**2)
-				e[i+1]['MaxPrinc'] = (e[i+1]['strain_tensor'][0] + e[i+1]['strain_tensor'][1])/2.0 + \
-							sqrt(((e[i+1]['strain_tensor'][0] - e[i+1]['strain_tensor'][1])/2.0)**2 + \
-							e[i+1]['strain_tensor'][2]**2)
-				e[i+1]['MinPrinc'] = (e[i+1]['strain_tensor'][0] + e[i+1]['strain_tensor'][1])/2.0 - \
-							sqrt(((e[i+1]['strain_tensor'][0] - e[i+1]['strain_tensor'][1])/2.0)**2 + \
-							e[i+1]['strain_tensor'][2]**2)
-				e[i+1]['MaxShear'] = (e[i+1]['MaxPrinc']-e[i+1]['MinPrinc'])/2.0
+            [detJ,B] = self.calcStrainDisplacementMatrix(ksi,eta)
 
-		if calcStress == True:
-			s = self.solutions[sol]['stress']['int_points']
-			for i in range(ngauss):
-				s[i+1]['VonMises'] = sqrt(s[i+1]['stress_tensor'][0]**2 - s[i+1]['stress_tensor'][0]*s[i+1]['stress_tensor'][1] + \
-						   s[i+1]['stress_tensor'][1]**2 + 3*s[i+1]['stress_tensor'][2]**2)
-				s[i+1]['MaxPrinc'] = (s[i+1]['stress_tensor'][0] + s[i+1]['stress_tensor'][1])/2.0 + \
-							sqrt(((s[i+1]['stress_tensor'][0] - s[i+1]['stress_tensor'][1])/2.0)**2 + \
-							s[i+1]['stress_tensor'][2]**2)
-				s[i+1]['MinPrinc'] = (s[i+1]['stress_tensor'][0] + s[i+1]['stress_tensor'][1])/2.0 - \
-							sqrt(((s[i+1]['stress_tensor'][0] - s[i+1]['stress_tensor'][1])/2.0)**2 + \
-							s[i+1]['stress_tensor'][2]**2)
-				s[i+1]['MaxShear'] = (s[i+1]['MaxPrinc']-s[i+1]['MinPrinc'])/2.0
-			s = self.solutions[sol]['stress']['nodal']
-			for i in range(nodal):
-				s[i+1]['VonMises'] = sqrt(s[i+1]['stress_tensor'][0]**2 - s[i+1]['stress_tensor'][0]*s[i+1]['stress_tensor'][1] + \
-						   s[i+1]['stress_tensor'][1]**2 + 3*s[i+1]['stress_tensor'][2]**2)
-				s[i+1]['MaxPrinc'] = (s[i+1]['stress_tensor'][0] + s[i+1]['stress_tensor'][1])/2.0 + \
-							sqrt(((s[i+1]['stress_tensor'][0] - s[i+1]['stress_tensor'][1])/2.0)**2 + \
-							s[i+1]['stress_tensor'][2]**2)
-				s[i+1]['MinPrinc'] = (s[i+1]['stress_tensor'][0] + s[i+1]['stress_tensor'][1])/2.0 - \
-							sqrt(((s[i+1]['stress_tensor'][0] - s[i+1]['stress_tensor'][1])/2.0)**2 + \
-							s[i+1]['stress_tensor'][2]**2)
-				s[i+1]['MaxShear'] = (s[i+1]['MaxPrinc']-s[i+1]['MinPrinc'])/2.0
+            if calcStrain:
+                self.solutions[sol]['strain']['nodal'][j+1] = {'strain_tensor': B.dot(u), 
+                                    'VonMises': 0., 'MaxPrinc': 0., 'MinPrinc': 0., 'MaxShear': 0.}
+            if calcStress:
+                self.solutions[sol]['stress']['nodal'][j+1] = {'stress_tensor': self.section.E.dot(B.dot(u)), 
+                                    'VonMises': 0., 'MaxPrinc': 0., 'MinPrinc': 0., 'MaxShear': 0.}
+
+        if calcStrain == True:
+            e = self.solutions[sol]['strain']['int_points']
+            for i in range(ngauss):
+                e[i+1]['VonMises'] = sqrt(e[i+1]['strain_tensor'][0]**2 - e[i+1]['strain_tensor'][0]*e[i+1]['strain_tensor'][1] + \
+                           e[i+1]['strain_tensor'][1]**2 + 3*e[i+1]['strain_tensor'][2]**2)
+                e[i+1]['MaxPrinc'] = (e[i+1]['strain_tensor'][0] + e[i+1]['strain_tensor'][1])/2.0 + \
+                            sqrt(((e[i+1]['strain_tensor'][0] - e[i+1]['strain_tensor'][1])/2.0)**2 + \
+                            e[i+1]['strain_tensor'][2]**2)
+                e[i+1]['MinPrinc'] = (e[i+1]['strain_tensor'][0] + e[i+1]['strain_tensor'][1])/2.0 - \
+                            sqrt(((e[i+1]['strain_tensor'][0] - e[i+1]['strain_tensor'][1])/2.0)**2 + \
+                            e[i+1]['strain_tensor'][2]**2)
+                e[i+1]['MaxShear'] = (e[i+1]['MaxPrinc']-e[i+1]['MinPrinc'])/2.0
+            e = self.solutions[sol]['strain']['nodal']
+            for i in range(nodal):
+                e[i+1]['VonMises'] = sqrt(e[i+1]['strain_tensor'][0]**2 - e[i+1]['strain_tensor'][0]*e[i+1]['strain_tensor'][1] + \
+                           e[i+1]['strain_tensor'][1]**2 + 3*e[i+1]['strain_tensor'][2]**2)
+                e[i+1]['MaxPrinc'] = (e[i+1]['strain_tensor'][0] + e[i+1]['strain_tensor'][1])/2.0 + \
+                            sqrt(((e[i+1]['strain_tensor'][0] - e[i+1]['strain_tensor'][1])/2.0)**2 + \
+                            e[i+1]['strain_tensor'][2]**2)
+                e[i+1]['MinPrinc'] = (e[i+1]['strain_tensor'][0] + e[i+1]['strain_tensor'][1])/2.0 - \
+                            sqrt(((e[i+1]['strain_tensor'][0] - e[i+1]['strain_tensor'][1])/2.0)**2 + \
+                            e[i+1]['strain_tensor'][2]**2)
+                e[i+1]['MaxShear'] = (e[i+1]['MaxPrinc']-e[i+1]['MinPrinc'])/2.0
+
+        if calcStress == True:
+            s = self.solutions[sol]['stress']['int_points']
+            for i in range(ngauss):
+                s[i+1]['VonMises'] = sqrt(s[i+1]['stress_tensor'][0]**2 - s[i+1]['stress_tensor'][0]*s[i+1]['stress_tensor'][1] + \
+                           s[i+1]['stress_tensor'][1]**2 + 3*s[i+1]['stress_tensor'][2]**2)
+                s[i+1]['MaxPrinc'] = (s[i+1]['stress_tensor'][0] + s[i+1]['stress_tensor'][1])/2.0 + \
+                            sqrt(((s[i+1]['stress_tensor'][0] - s[i+1]['stress_tensor'][1])/2.0)**2 + \
+                            s[i+1]['stress_tensor'][2]**2)
+                s[i+1]['MinPrinc'] = (s[i+1]['stress_tensor'][0] + s[i+1]['stress_tensor'][1])/2.0 - \
+                            sqrt(((s[i+1]['stress_tensor'][0] - s[i+1]['stress_tensor'][1])/2.0)**2 + \
+                            s[i+1]['stress_tensor'][2]**2)
+                s[i+1]['MaxShear'] = (s[i+1]['MaxPrinc']-s[i+1]['MinPrinc'])/2.0
+            s = self.solutions[sol]['stress']['nodal']
+            for i in range(nodal):
+                s[i+1]['VonMises'] = sqrt(s[i+1]['stress_tensor'][0]**2 - s[i+1]['stress_tensor'][0]*s[i+1]['stress_tensor'][1] + \
+                           s[i+1]['stress_tensor'][1]**2 + 3*s[i+1]['stress_tensor'][2]**2)
+                s[i+1]['MaxPrinc'] = (s[i+1]['stress_tensor'][0] + s[i+1]['stress_tensor'][1])/2.0 + \
+                            sqrt(((s[i+1]['stress_tensor'][0] - s[i+1]['stress_tensor'][1])/2.0)**2 + \
+                            s[i+1]['stress_tensor'][2]**2)
+                s[i+1]['MinPrinc'] = (s[i+1]['stress_tensor'][0] + s[i+1]['stress_tensor'][1])/2.0 - \
+                            sqrt(((s[i+1]['stress_tensor'][0] - s[i+1]['stress_tensor'][1])/2.0)**2 + \
+                            s[i+1]['stress_tensor'][2]**2)
+                s[i+1]['MaxShear'] = (s[i+1]['MaxPrinc']-s[i+1]['MinPrinc'])/2.0
 
 
 
 
 
 class QUAD8N(Element):
-	'''
+    '''
 Class for quadrilateral 8-node 2D element.
 Has two active degrees of freedom per node.
 8 nodes gives 16 degrees of freedom total.
 '''
-	def __init__(self,number,sect,nodes,gaussQuad):
-		self.gaussPnts = gaussQuad.quad_p3
-		super(QUAD8N,self).__init__(number,sect,nodes)
-		self.EFS = [[1,1,0,0,0,0],]*8
-		self.nodeFreedomSignature()
-		self.type = 'QUAD8N'
+    def __init__(self,number,sect,nodes,gaussQuad):
+        self.gaussPnts = gaussQuad.quad_p3
+        super(QUAD8N,self).__init__(number,sect,nodes)
+        self.EFS = [[1,1,0,0,0,0],]*8
+        self.nodeFreedomSignature()
+        self.type = 'QUAD8N'
 
 
-	def nodeFreedomSignature(self):
-		'''
-	Update node freedom signature for nodes in element.
-	'''
-		for i in range(len(self.nodes)):
-			if self.nodes[i].NFS[0] == 0:
-				self.nodes[i].NFS[0] = 1
-			if self.nodes[i].NFS[1] == 0:
-				self.nodes[i].NFS[1] = 1
+    def nodeFreedomSignature(self):
+        '''
+    Update node freedom signature for nodes in element.
+    '''
+        for i in range(len(self.nodes)):
+            if self.nodes[i].NFS[0] == 0:
+                self.nodes[i].NFS[0] = 1
+            if self.nodes[i].NFS[1] == 0:
+                self.nodes[i].NFS[1] = 1
 
 
-	def calcStrainDisplacementMatrix(self,ksi,eta):
-		'''
-	Calculate the B-matrix given specific
-	shape function coordinates.
-	'''
-		dNf_dqc = np.array([[(2.0*ksi+eta-2.0*ksi*eta-eta**2)/4.0,
-							 (-2.0*ksi+2.0*ksi*eta)/2.0,
-							 (2.0*ksi-eta-2.0*ksi*eta+eta**2)/4.0,
-							 (1.0-eta**2)/2.0,
-							 (2.0*ksi+eta+2.0*ksi*eta+eta**2)/4.0,
-							 (-2.0*ksi-2.0*ksi*eta)/2.0,
-							 (2.0*ksi-eta+2.0*ksi*eta-eta**2)/4.0,
-							 (-1.0+eta**2)/2.0],
-				 			[(ksi+2.0*eta-ksi**2-2.0*ksi*eta)/4.0,
-							 (-1.0+ksi**2)/2.0,
-							 (-ksi+2.0*eta-ksi**2+2.0*ksi*eta)/4.0,
-							 (-2.0*eta-2.0*ksi*eta)/2.0,
-							 (ksi+2.0*eta+ksi**2+2.0*ksi*eta)/4.0,
-							 (1.0-ksi**2)/2.0,
-							 (-ksi+2.0*eta+ksi**2-2.0*ksi*eta)/4.0,
-							 (-2.0*eta+2.0*ksi*eta)/2.0]])
+    def calcStrainDisplacementMatrix(self,ksi,eta):
+        '''
+    Calculate the B-matrix given specific
+    shape function coordinates.
+    '''
+        dNf_dqc = np.array([[(2.0*ksi+eta-2.0*ksi*eta-eta**2)/4.0,
+                             (-2.0*ksi+2.0*ksi*eta)/2.0,
+                             (2.0*ksi-eta-2.0*ksi*eta+eta**2)/4.0,
+                             (1.0-eta**2)/2.0,
+                             (2.0*ksi+eta+2.0*ksi*eta+eta**2)/4.0,
+                             (-2.0*ksi-2.0*ksi*eta)/2.0,
+                             (2.0*ksi-eta+2.0*ksi*eta-eta**2)/4.0,
+                             (-1.0+eta**2)/2.0],
+                            [(ksi+2.0*eta-ksi**2-2.0*ksi*eta)/4.0,
+                             (-1.0+ksi**2)/2.0,
+                             (-ksi+2.0*eta-ksi**2+2.0*ksi*eta)/4.0,
+                             (-2.0*eta-2.0*ksi*eta)/2.0,
+                             (ksi+2.0*eta+ksi**2+2.0*ksi*eta)/4.0,
+                             (1.0-ksi**2)/2.0,
+                             (-ksi+2.0*eta+ksi**2-2.0*ksi*eta)/4.0,
+                             (-2.0*eta+2.0*ksi*eta)/2.0]])
 
-		J = dNf_dqc.dot(np.array([[self.nodes[0].coord[0][0],self.nodes[0].coord[1][0]],
-								  [self.nodes[1].coord[0][0],self.nodes[1].coord[1][0]],
-								  [self.nodes[2].coord[0][0],self.nodes[2].coord[1][0]],
-								  [self.nodes[3].coord[0][0],self.nodes[3].coord[1][0]],
-								  [self.nodes[4].coord[0][0],self.nodes[4].coord[1][0]],
-								  [self.nodes[5].coord[0][0],self.nodes[5].coord[1][0]],
-								  [self.nodes[6].coord[0][0],self.nodes[6].coord[1][0]],
-								  [self.nodes[7].coord[0][0],self.nodes[7].coord[1][0]]]))
-		detJ = J[0][0]*J[1][1] - J[0][1]*J[1][0]
-		invJ = np.array([[(1.0/detJ)*J[1][1],-(1.0/detJ)*J[0][1]],
-						 [-(1.0/detJ)*J[1][0],(1.0/detJ)*J[0][0]]])
+        J = dNf_dqc.dot(np.array([[self.nodes[0].coord[0][0],self.nodes[0].coord[1][0]],
+                                  [self.nodes[1].coord[0][0],self.nodes[1].coord[1][0]],
+                                  [self.nodes[2].coord[0][0],self.nodes[2].coord[1][0]],
+                                  [self.nodes[3].coord[0][0],self.nodes[3].coord[1][0]],
+                                  [self.nodes[4].coord[0][0],self.nodes[4].coord[1][0]],
+                                  [self.nodes[5].coord[0][0],self.nodes[5].coord[1][0]],
+                                  [self.nodes[6].coord[0][0],self.nodes[6].coord[1][0]],
+                                  [self.nodes[7].coord[0][0],self.nodes[7].coord[1][0]]]))
+        detJ = J[0][0]*J[1][1] - J[0][1]*J[1][0]
+        invJ = np.array([[(1.0/detJ)*J[1][1],-(1.0/detJ)*J[0][1]],
+                         [-(1.0/detJ)*J[1][0],(1.0/detJ)*J[0][0]]])
 
-		dNf_drc = invJ.dot(dNf_dqc)
+        dNf_drc = invJ.dot(dNf_dqc)
 
-		B = [[],[],[]]
-		for l in range(8):
-			B[0].append(dNf_drc[0][l])
-			B[0].append(0.0)
-		for m in range(8):
-			B[1].append(0.0)
-			B[1].append(dNf_drc[1][m])
-		for n in range(8):
-			B[2].append(dNf_drc[1][n])
-			B[2].append(dNf_drc[0][n])
-		B = np.array(B)
+        B = [[],[],[]]
+        for l in range(8):
+            B[0].append(dNf_drc[0][l])
+            B[0].append(0.0)
+        for m in range(8):
+            B[1].append(0.0)
+            B[1].append(dNf_drc[1][m])
+        for n in range(8):
+            B[2].append(dNf_drc[1][n])
+            B[2].append(dNf_drc[0][n])
+        B = np.array(B)
 
-		return [detJ,B]
-
-
-	def calcStiffnessMatrix(self):
-		'''
-	Calculate the element stiffness matrix using
-	isoparametric shape functions and Gauss Quadrature.
-	'''
-		self.K = np.array([[0.0,]*16,]*16)
-		gauss = len(self.gaussPnts)
-
-		ksi = 0.0
-		eta = 0.0
-		w_i = 0.0
-		w_j = 0.0
-
-		for i in range(gauss):
-			ksi = self.gaussPnts[i][0]
-			w_i = self.gaussPnts[i][1]
-
-			for j in range(gauss):
-				eta = self.gaussPnts[j][0]
-				w_j = self.gaussPnts[j][1]
-
-				[detJ,B] = self.calcStrainDisplacementMatrix(ksi,eta)
-				self.K = ((B.transpose().dot(self.section.E)).dot(B))*(w_i*w_j*detJ*self.section.thickness) + self.K
+        return [detJ,B]
 
 
-	def calcMassMatrix(self):
-		'''
-	Calculate the element mass matrix using the
-	lumped mass matrix method.
-	'''
-		area = abs(self.nodes[0].coord[0][0]*(self.nodes[2].coord[1][0]-self.nodes[6].coord[1][0]) + \
-				   self.nodes[2].coord[0][0]*(self.nodes[6].coord[1][0]-self.nodes[0].coord[1][0]) + \
-				   self.nodes[6].coord[0][0]*(self.nodes[0].coord[1][0]-self.nodes[2].coord[1][0]))*0.5 + \
-			   abs(self.nodes[2].coord[0][0]*(self.nodes[4].coord[1][0]-self.nodes[6].coord[1][0]) + \
-				   self.nodes[4].coord[0][0]*(self.nodes[6].coord[1][0]-self.nodes[2].coord[1][0]) + \
-				   self.nodes[6].coord[0][0]*(self.nodes[2].coord[1][0]-self.nodes[4].coord[1][0]))*0.5
-		self.M = np.identity(16)*(self.section.material.density*area*self.section.thickness*0.125)
+    def calcStiffnessMatrix(self):
+        '''
+    Calculate the element stiffness matrix using
+    isoparametric shape functions and Gauss Quadrature.
+    '''
+        self.K = np.array([[0.0,]*16,]*16)
+        gauss = len(self.gaussPnts)
+
+        ksi = 0.0
+        eta = 0.0
+        w_i = 0.0
+        w_j = 0.0
+
+        for i in range(gauss):
+            ksi = self.gaussPnts[i][0]
+            w_i = self.gaussPnts[i][1]
+
+            for j in range(gauss):
+                eta = self.gaussPnts[j][0]
+                w_j = self.gaussPnts[j][1]
+
+                [detJ,B] = self.calcStrainDisplacementMatrix(ksi,eta)
+                self.K = ((B.transpose().dot(self.section.E)).dot(B))*(w_i*w_j*detJ*self.section.thickness) + self.K
 
 
-	def calcStrain(self,u,calcStrain,calcStress,sol):
-		'''
-	Use the element strain-displacement matrix and 
-	node displacements to find stresses and strains
-	in element at integration points and at nodes as
-	well as midpoint for better contour plots.
-	'''
-		if calcStrain == True:
-			self.solutions[sol]['strain'] = {'int_points': {}, 'nodal': {}}
-		if calcStress == True:
-			self.solutions[sol]['stress'] = {'int_points': {}, 'nodal': {}}
+    def calcMassMatrix(self):
+        '''
+    Calculate the element mass matrix using the
+    lumped mass matrix method.
+    '''
+        area = abs(self.nodes[0].coord[0][0]*(self.nodes[2].coord[1][0]-self.nodes[6].coord[1][0]) + \
+                   self.nodes[2].coord[0][0]*(self.nodes[6].coord[1][0]-self.nodes[0].coord[1][0]) + \
+                   self.nodes[6].coord[0][0]*(self.nodes[0].coord[1][0]-self.nodes[2].coord[1][0]))*0.5 + \
+               abs(self.nodes[2].coord[0][0]*(self.nodes[4].coord[1][0]-self.nodes[6].coord[1][0]) + \
+                   self.nodes[4].coord[0][0]*(self.nodes[6].coord[1][0]-self.nodes[2].coord[1][0]) + \
+                   self.nodes[6].coord[0][0]*(self.nodes[2].coord[1][0]-self.nodes[4].coord[1][0]))*0.5
+        self.M = np.identity(16)*(self.section.material.density*area*self.section.thickness*0.125)
 
-		gauss = len(self.gaussPnts)
-		ngauss = gauss*gauss
-		nodal = 9
 
-		ksi = 0.0
-		eta = 0.0
-		w_i = 0.0
-		w_j = 0.0
+    def calcStrain(self,u,calcStrain,calcStress,sol):
+        '''
+    Use the element strain-displacement matrix and 
+    node displacements to find stresses and strains
+    in element at integration points and at nodes as
+    well as midpoint for better contour plots.
+    '''
+        if calcStrain == True:
+            self.solutions[sol]['strain'] = {'int_points': {}, 'nodal': {}}
+        if calcStress == True:
+            self.solutions[sol]['stress'] = {'int_points': {}, 'nodal': {}}
 
-		k = 1
-		for i in range(gauss):
-			ksi = self.gaussPnts[i][0]
-			w_i = self.gaussPnts[i][1]
-			for j in range(gauss):
-				eta = self.gaussPnts[j][0]
-				w_j = self.gaussPnts[j][1]
+        gauss = len(self.gaussPnts)
+        ngauss = gauss*gauss
+        nodal = 9
 
-				[detJ,B] = self.calcStrainDisplacementMatrix(ksi,eta)
+        ksi = 0.0
+        eta = 0.0
+        w_i = 0.0
+        w_j = 0.0
 
-				if calcStrain:
-					self.solutions[sol]['strain']['int_points'][k] = {'strain_tensor': B.dot(u), 
-											'VonMises': 0., 'MaxPrinc': 0., 'MinPrinc': 0., 'MaxShear': 0.}
-				if calcStress:
-					self.solutions[sol]['stress']['int_points'][k] = {'stress_tensor': self.section.E.dot(B.dot(u)), 
-											'VonMises': 0., 'MaxPrinc': 0., 'MinPrinc': 0., 'MaxShear': 0.}
-				k += 1
-		
-		ksieta = [[-1.,-1.], [ 0.,-1.], [ 1.,-1.], [ 1., 0.],
-				  [ 1., 1.], [ 0., 1.], [-1., 1.], [-1., 0.],[ 0., 0.]]
-		for j in range(nodal):
-			ksi = ksieta[j][0]
-			eta = ksieta[j][1]
+        k = 1
+        for i in range(gauss):
+            ksi = self.gaussPnts[i][0]
+            w_i = self.gaussPnts[i][1]
+            for j in range(gauss):
+                eta = self.gaussPnts[j][0]
+                w_j = self.gaussPnts[j][1]
 
-			[detJ,B] = self.calcStrainDisplacementMatrix(ksi,eta)
+                [detJ,B] = self.calcStrainDisplacementMatrix(ksi,eta)
 
-			if calcStrain:
-				self.solutions[sol]['strain']['nodal'][j+1] = {'strain_tensor': B.dot(u), 
-									'VonMises': 0., 'MaxPrinc': 0., 'MinPrinc': 0., 'MaxShear': 0.}
-			if calcStress:
-				self.solutions[sol]['stress']['nodal'][j+1] = {'stress_tensor': self.section.E.dot(B.dot(u)), 
-									'VonMises': 0., 'MaxPrinc': 0., 'MinPrinc': 0., 'MaxShear': 0.}
+                if calcStrain:
+                    self.solutions[sol]['strain']['int_points'][k] = {'strain_tensor': B.dot(u), 
+                                            'VonMises': 0., 'MaxPrinc': 0., 'MinPrinc': 0., 'MaxShear': 0.}
+                if calcStress:
+                    self.solutions[sol]['stress']['int_points'][k] = {'stress_tensor': self.section.E.dot(B.dot(u)), 
+                                            'VonMises': 0., 'MaxPrinc': 0., 'MinPrinc': 0., 'MaxShear': 0.}
+                k += 1
+        
+        ksieta = [[-1.,-1.], [ 0.,-1.], [ 1.,-1.], [ 1., 0.],
+                  [ 1., 1.], [ 0., 1.], [-1., 1.], [-1., 0.],[ 0., 0.]]
+        for j in range(nodal):
+            ksi = ksieta[j][0]
+            eta = ksieta[j][1]
 
-		if calcStrain == True:
-			e = self.solutions[sol]['strain']['int_points']
-			for i in range(ngauss):
-				e[i+1]['VonMises'] = sqrt(e[i+1]['strain_tensor'][0]**2 - e[i+1]['strain_tensor'][0]*e[i+1]['strain_tensor'][1] + \
-						   e[i+1]['strain_tensor'][1]**2 + 3*e[i+1]['strain_tensor'][2]**2)
-				e[i+1]['MaxPrinc'] = (e[i+1]['strain_tensor'][0] + e[i+1]['strain_tensor'][1])/2.0 + \
-							sqrt(((e[i+1]['strain_tensor'][0] - e[i+1]['strain_tensor'][1])/2.0)**2 + \
-							e[i+1]['strain_tensor'][2]**2)
-				e[i+1]['MinPrinc'] = (e[i+1]['strain_tensor'][0] + e[i+1]['strain_tensor'][1])/2.0 - \
-							sqrt(((e[i+1]['strain_tensor'][0] - e[i+1]['strain_tensor'][1])/2.0)**2 + \
-							e[i+1]['strain_tensor'][2]**2)
-				e[i+1]['MaxShear'] = (e[i+1]['MaxPrinc']-e[i+1]['MinPrinc'])/2.0
-			e = self.solutions[sol]['strain']['nodal']
-			for i in range(nodal):
-				e[i+1]['VonMises'] = sqrt(e[i+1]['strain_tensor'][0]**2 - e[i+1]['strain_tensor'][0]*e[i+1]['strain_tensor'][1] + \
-						   e[i+1]['strain_tensor'][1]**2 + 3*e[i+1]['strain_tensor'][2]**2)
-				e[i+1]['MaxPrinc'] = (e[i+1]['strain_tensor'][0] + e[i+1]['strain_tensor'][1])/2.0 + \
-							sqrt(((e[i+1]['strain_tensor'][0] - e[i+1]['strain_tensor'][1])/2.0)**2 + \
-							e[i+1]['strain_tensor'][2]**2)
-				e[i+1]['MinPrinc'] = (e[i+1]['strain_tensor'][0] + e[i+1]['strain_tensor'][1])/2.0 - \
-							sqrt(((e[i+1]['strain_tensor'][0] - e[i+1]['strain_tensor'][1])/2.0)**2 + \
-							e[i+1]['strain_tensor'][2]**2)
-				e[i+1]['MaxShear'] = (e[i+1]['MaxPrinc']-e[i+1]['MinPrinc'])/2.0
+            [detJ,B] = self.calcStrainDisplacementMatrix(ksi,eta)
 
-		if calcStress == True:
-			s = self.solutions[sol]['stress']['int_points']
-			for i in range(ngauss):
-				s[i+1]['VonMises'] = sqrt(s[i+1]['stress_tensor'][0]**2 - s[i+1]['stress_tensor'][0]*s[i+1]['stress_tensor'][1] + \
-						   s[i+1]['stress_tensor'][1]**2 + 3*s[i+1]['stress_tensor'][2]**2)
-				s[i+1]['MaxPrinc'] = (s[i+1]['stress_tensor'][0] + s[i+1]['stress_tensor'][1])/2.0 + \
-							sqrt(((s[i+1]['stress_tensor'][0] - s[i+1]['stress_tensor'][1])/2.0)**2 + \
-							s[i+1]['stress_tensor'][2]**2)
-				s[i+1]['MinPrinc'] = (s[i+1]['stress_tensor'][0] + s[i+1]['stress_tensor'][1])/2.0 - \
-							sqrt(((s[i+1]['stress_tensor'][0] - s[i+1]['stress_tensor'][1])/2.0)**2 + \
-							s[i+1]['stress_tensor'][2]**2)
-				s[i+1]['MaxShear'] = (s[i+1]['MaxPrinc']-s[i+1]['MinPrinc'])/2.0
-			s = self.solutions[sol]['stress']['nodal']
-			for i in range(nodal):
-				s[i+1]['VonMises'] = sqrt(s[i+1]['stress_tensor'][0]**2 - s[i+1]['stress_tensor'][0]*s[i+1]['stress_tensor'][1] + \
-						   s[i+1]['stress_tensor'][1]**2 + 3*s[i+1]['stress_tensor'][2]**2)
-				s[i+1]['MaxPrinc'] = (s[i+1]['stress_tensor'][0] + s[i+1]['stress_tensor'][1])/2.0 + \
-							sqrt(((s[i+1]['stress_tensor'][0] - s[i+1]['stress_tensor'][1])/2.0)**2 + \
-							s[i+1]['stress_tensor'][2]**2)
-				s[i+1]['MinPrinc'] = (s[i+1]['stress_tensor'][0] + s[i+1]['stress_tensor'][1])/2.0 - \
-							sqrt(((s[i+1]['stress_tensor'][0] - s[i+1]['stress_tensor'][1])/2.0)**2 + \
-							s[i+1]['stress_tensor'][2]**2)
-				s[i+1]['MaxShear'] = (s[i+1]['MaxPrinc']-s[i+1]['MinPrinc'])/2.0
+            if calcStrain:
+                self.solutions[sol]['strain']['nodal'][j+1] = {'strain_tensor': B.dot(u), 
+                                    'VonMises': 0., 'MaxPrinc': 0., 'MinPrinc': 0., 'MaxShear': 0.}
+            if calcStress:
+                self.solutions[sol]['stress']['nodal'][j+1] = {'stress_tensor': self.section.E.dot(B.dot(u)), 
+                                    'VonMises': 0., 'MaxPrinc': 0., 'MinPrinc': 0., 'MaxShear': 0.}
+
+        if calcStrain == True:
+            e = self.solutions[sol]['strain']['int_points']
+            for i in range(ngauss):
+                e[i+1]['VonMises'] = sqrt(e[i+1]['strain_tensor'][0]**2 - e[i+1]['strain_tensor'][0]*e[i+1]['strain_tensor'][1] + \
+                           e[i+1]['strain_tensor'][1]**2 + 3*e[i+1]['strain_tensor'][2]**2)
+                e[i+1]['MaxPrinc'] = (e[i+1]['strain_tensor'][0] + e[i+1]['strain_tensor'][1])/2.0 + \
+                            sqrt(((e[i+1]['strain_tensor'][0] - e[i+1]['strain_tensor'][1])/2.0)**2 + \
+                            e[i+1]['strain_tensor'][2]**2)
+                e[i+1]['MinPrinc'] = (e[i+1]['strain_tensor'][0] + e[i+1]['strain_tensor'][1])/2.0 - \
+                            sqrt(((e[i+1]['strain_tensor'][0] - e[i+1]['strain_tensor'][1])/2.0)**2 + \
+                            e[i+1]['strain_tensor'][2]**2)
+                e[i+1]['MaxShear'] = (e[i+1]['MaxPrinc']-e[i+1]['MinPrinc'])/2.0
+            e = self.solutions[sol]['strain']['nodal']
+            for i in range(nodal):
+                e[i+1]['VonMises'] = sqrt(e[i+1]['strain_tensor'][0]**2 - e[i+1]['strain_tensor'][0]*e[i+1]['strain_tensor'][1] + \
+                           e[i+1]['strain_tensor'][1]**2 + 3*e[i+1]['strain_tensor'][2]**2)
+                e[i+1]['MaxPrinc'] = (e[i+1]['strain_tensor'][0] + e[i+1]['strain_tensor'][1])/2.0 + \
+                            sqrt(((e[i+1]['strain_tensor'][0] - e[i+1]['strain_tensor'][1])/2.0)**2 + \
+                            e[i+1]['strain_tensor'][2]**2)
+                e[i+1]['MinPrinc'] = (e[i+1]['strain_tensor'][0] + e[i+1]['strain_tensor'][1])/2.0 - \
+                            sqrt(((e[i+1]['strain_tensor'][0] - e[i+1]['strain_tensor'][1])/2.0)**2 + \
+                            e[i+1]['strain_tensor'][2]**2)
+                e[i+1]['MaxShear'] = (e[i+1]['MaxPrinc']-e[i+1]['MinPrinc'])/2.0
+
+        if calcStress == True:
+            s = self.solutions[sol]['stress']['int_points']
+            for i in range(ngauss):
+                s[i+1]['VonMises'] = sqrt(s[i+1]['stress_tensor'][0]**2 - s[i+1]['stress_tensor'][0]*s[i+1]['stress_tensor'][1] + \
+                           s[i+1]['stress_tensor'][1]**2 + 3*s[i+1]['stress_tensor'][2]**2)
+                s[i+1]['MaxPrinc'] = (s[i+1]['stress_tensor'][0] + s[i+1]['stress_tensor'][1])/2.0 + \
+                            sqrt(((s[i+1]['stress_tensor'][0] - s[i+1]['stress_tensor'][1])/2.0)**2 + \
+                            s[i+1]['stress_tensor'][2]**2)
+                s[i+1]['MinPrinc'] = (s[i+1]['stress_tensor'][0] + s[i+1]['stress_tensor'][1])/2.0 - \
+                            sqrt(((s[i+1]['stress_tensor'][0] - s[i+1]['stress_tensor'][1])/2.0)**2 + \
+                            s[i+1]['stress_tensor'][2]**2)
+                s[i+1]['MaxShear'] = (s[i+1]['MaxPrinc']-s[i+1]['MinPrinc'])/2.0
+            s = self.solutions[sol]['stress']['nodal']
+            for i in range(nodal):
+                s[i+1]['VonMises'] = sqrt(s[i+1]['stress_tensor'][0]**2 - s[i+1]['stress_tensor'][0]*s[i+1]['stress_tensor'][1] + \
+                           s[i+1]['stress_tensor'][1]**2 + 3*s[i+1]['stress_tensor'][2]**2)
+                s[i+1]['MaxPrinc'] = (s[i+1]['stress_tensor'][0] + s[i+1]['stress_tensor'][1])/2.0 + \
+                            sqrt(((s[i+1]['stress_tensor'][0] - s[i+1]['stress_tensor'][1])/2.0)**2 + \
+                            s[i+1]['stress_tensor'][2]**2)
+                s[i+1]['MinPrinc'] = (s[i+1]['stress_tensor'][0] + s[i+1]['stress_tensor'][1])/2.0 - \
+                            sqrt(((s[i+1]['stress_tensor'][0] - s[i+1]['stress_tensor'][1])/2.0)**2 + \
+                            s[i+1]['stress_tensor'][2]**2)
+                s[i+1]['MaxShear'] = (s[i+1]['MaxPrinc']-s[i+1]['MinPrinc'])/2.0
 
 
 
 
 
 class ROD2N(Element):
-	'''
+    '''
 Class for 3D rod element.
 Has 3 active degrees of freedom per node.
 2 nodes gives 6 degrees of freedom total.
 '''
-	def __init__(self,number,sect,nodes):
-		super(ROD2N,self).__init__(number,sect,nodes)
-		self.EFS = [[1,1,1,0,0,0],]*2
-		self.nodeFreedomSignature()
-		self.type = 'ROD2N'
-		self.setOrientation()
+    def __init__(self,number,sect,nodes):
+        super(ROD2N,self).__init__(number,sect,nodes)
+        self.EFS = [[1,1,1,0,0,0],]*2
+        self.nodeFreedomSignature()
+        self.type = 'ROD2N'
+        self.setOrientation()
 
 
-	def nodeFreedomSignature(self):
-		'''
-	Update node freedom signature for nodes in element.
-	'''
-		for i in range(len(self.nodes)):
-			if self.nodes[i].NFS[0] == 0:
-				self.nodes[i].NFS[0] = 1
-			if self.nodes[i].NFS[1] == 0:
-				self.nodes[i].NFS[1] = 1
-			if self.nodes[i].NFS[2] == 0:
-				self.nodes[i].NFS[2] = 1
+    def nodeFreedomSignature(self):
+        '''
+    Update node freedom signature for nodes in element.
+    '''
+        for i in range(len(self.nodes)):
+            if self.nodes[i].NFS[0] == 0:
+                self.nodes[i].NFS[0] = 1
+            if self.nodes[i].NFS[1] == 0:
+                self.nodes[i].NFS[1] = 1
+            if self.nodes[i].NFS[2] == 0:
+                self.nodes[i].NFS[2] = 1
 
 
-	def setOrientation(self,orient='None'):
-		'''
-	Sets the element orientation which is used
-	by viewer to render element if cross section
-	has been applied to section.
-	
-	If x1 --> x2 is vertical, then y1 --> y2
-	is set to be the same as the global negative
-	x-axis.
-	
-	orient = {'x-vec': [x, y, z],	x-vector specified by user
-			  'y-vec': [x, y, z]}	y-vector specified by user
-	'''
-		x21 = self.nodes[1].coord[0][0]-self.nodes[0].coord[0][0]
-		y21 = self.nodes[1].coord[1][0]-self.nodes[0].coord[1][0]
-		z21 = self.nodes[1].coord[2][0]-self.nodes[0].coord[2][0]
+    def setOrientation(self,orient='None'):
+        '''
+    Sets the element orientation which is used
+    by viewer to render element if cross section
+    has been applied to section.
+    
+    If x1 --> x2 is vertical, then y1 --> y2
+    is set to be the same as the global negative
+    x-axis.
+    
+    orient = {'x-vec': [x, y, z],	x-vector specified by user
+              'y-vec': [x, y, z]}	y-vector specified by user
+    '''
+        x21 = self.nodes[1].coord[0][0]-self.nodes[0].coord[0][0]
+        y21 = self.nodes[1].coord[1][0]-self.nodes[0].coord[1][0]
+        z21 = self.nodes[1].coord[2][0]-self.nodes[0].coord[2][0]
 
-		self.length = sqrt(x21**2 + y21**2 + z21**2)
+        self.length = sqrt(x21**2 + y21**2 + z21**2)
 
-		x1 = self.nodes[0].coord[0][0]
-		x2 = self.nodes[1].coord[0][0]
-		y1 = self.nodes[0].coord[1][0]
-		y2 = self.nodes[1].coord[1][0]
-		z1 = self.nodes[0].coord[2][0]
-		z2 = self.nodes[1].coord[2][0]
+        x1 = self.nodes[0].coord[0][0]
+        x2 = self.nodes[1].coord[0][0]
+        y1 = self.nodes[0].coord[1][0]
+        y2 = self.nodes[1].coord[1][0]
+        z1 = self.nodes[0].coord[2][0]
+        z2 = self.nodes[1].coord[2][0]
 
-		if orient != 'None':
-			if x21 < 0. and orient['x-vec'][0] < 0.:
-				xv = np.array([x21, y21, z21])
-			elif x21 >= 0. and orient['x-vec'][0] >= 0.:
-				xv = np.array([x21, y21, z21])
-			else:
-				# if node order not alligned with beam orientation,
-				# switch nodes 1 and 2 to allign them
-				self.nodes[0], self.nodes[1] = self.nodes[1], self.nodes[0]
-				x21 = self.nodes[1].coord[0][0]-self.nodes[0].coord[0][0]
-				y21 = self.nodes[1].coord[1][0]-self.nodes[0].coord[1][0]
-				z21 = self.nodes[1].coord[2][0]-self.nodes[0].coord[2][0]
-				xv = np.array([x21, y21, z21])
-				x1 = self.nodes[0].coord[0][0]
-				x2 = self.nodes[1].coord[0][0]
-				y1 = self.nodes[0].coord[1][0]
-				y2 = self.nodes[1].coord[1][0]
-				z1 = self.nodes[0].coord[2][0]
-				z2 = self.nodes[1].coord[2][0]
-			xu = xv/self.length
-			n1_offset = np.array([x1,y1,z1]) + np.array(orient['y-vec'])
-			n2_offset = np.array([x2,y2,z2]) + np.array(orient['y-vec'])
+        if orient != 'None':
+            if x21 < 0. and orient['x-vec'][0] < 0.:
+                xv = np.array([x21, y21, z21])
+            elif x21 >= 0. and orient['x-vec'][0] >= 0.:
+                xv = np.array([x21, y21, z21])
+            else:
+                # if node order not alligned with beam orientation,
+                # switch nodes 1 and 2 to allign them
+                self.nodes[0], self.nodes[1] = self.nodes[1], self.nodes[0]
+                x21 = self.nodes[1].coord[0][0]-self.nodes[0].coord[0][0]
+                y21 = self.nodes[1].coord[1][0]-self.nodes[0].coord[1][0]
+                z21 = self.nodes[1].coord[2][0]-self.nodes[0].coord[2][0]
+                xv = np.array([x21, y21, z21])
+                x1 = self.nodes[0].coord[0][0]
+                x2 = self.nodes[1].coord[0][0]
+                y1 = self.nodes[0].coord[1][0]
+                y2 = self.nodes[1].coord[1][0]
+                z1 = self.nodes[0].coord[2][0]
+                z2 = self.nodes[1].coord[2][0]
+            xu = xv/self.length
+            n1_offset = np.array([x1,y1,z1]) + np.array(orient['y-vec'])
+            n2_offset = np.array([x2,y2,z2]) + np.array(orient['y-vec'])
 
-		else:
-			if abs(x21) < 0.001 and abs(y21) > 0.001:
-				n1_offset = np.array([x1-1, y1, z1])
-				n2_offset = np.array([x2-1, y2, z2])
-			else:
-				n1_offset = np.array([x1, y1+1, z1])
-				n2_offset = np.array([x2, y2+1, z2])
-			xv = np.array([x21, y21, z21])
-			xu = xv/self.length
+        else:
+            if abs(x21) < 0.001 and abs(y21) > 0.001:
+                n1_offset = np.array([x1-1, y1, z1])
+                n2_offset = np.array([x2-1, y2, z2])
+            else:
+                n1_offset = np.array([x1, y1+1, z1])
+                n2_offset = np.array([x2, y2+1, z2])
+            xv = np.array([x21, y21, z21])
+            xu = xv/self.length
 
-		n_offset = n1_offset + 0.5*(n2_offset-n1_offset)
+        n_offset = n1_offset + 0.5*(n2_offset-n1_offset)
 
-		ov = n_offset - np.array([x1,y1,z1])
-		yv = ov - np.dot(ov,xu)*xu
-		mag = sqrt(yv[0]**2 + yv[1]**2 + yv[2]**2)
-		if mag == 0.:
-			yu = yv
-		else:
-			yu = yv/mag
-		zu = np.cross(xu, yu)
+        ov = n_offset - np.array([x1,y1,z1])
+        yv = ov - np.dot(ov,xu)*xu
+        mag = sqrt(yv[0]**2 + yv[1]**2 + yv[2]**2)
+        if mag == 0.:
+            yu = yv
+        else:
+            yu = yv/mag
+        zu = np.cross(xu, yu)
 
-		self.orientation = {'x-vec': xu,
-							'y-vec': yu,
-							'z-vec': zu}
-
-
-	def calcStiffnessMatrix(self):
-		'''
-	Calculate the element stiffness matrix.
-	'''
-		dx = self.nodes[1].coord[0][0]-self.nodes[0].coord[0][0]
-		dy = self.nodes[1].coord[1][0]-self.nodes[0].coord[1][0]
-		dz = self.nodes[1].coord[2][0]-self.nodes[0].coord[2][0]
-
-		self.length = sqrt(dx**2 + dy**2 + dz**2)
-		EA_L3 = self.section.material.elastMod*self.section.area/(self.length**3)
-
-		self.K = EA_L3*np.array([[  dx**2,  dx*dy,  dx*dz, -dx**2, -dx*dy, -dx*dz],
-								 [  dx*dy,  dy**2,  dy*dz, -dx*dy, -dy**2, -dy*dz],
-								 [  dx*dz,  dy*dz,  dz**2, -dx*dz, -dy*dz, -dz**2],
-								 [ -dx**2, -dx*dy, -dx*dz,  dx**2,  dx*dy,  dx*dz], 
-								 [ -dx*dy, -dy**2, -dy*dz,  dx*dy,  dy**2,  dy*dz], 
-								 [ -dx*dz, -dy*dz, -dz**2,  dx*dz,  dy*dz,  dz**2]])
+        self.orientation = {'x-vec': xu,
+                            'y-vec': yu,
+                            'z-vec': zu}
 
 
-	def calcMassMatrix(self):
-		'''
-	Calculate the element mass matrix using the
-	lumped mass matrix method.
-	'''
-		self.M = np.identity(6)*(self.section.material.density*self.section.area*self.length*0.5)
+    def calcStiffnessMatrix(self):
+        '''
+    Calculate the element stiffness matrix.
+    '''
+        dx = self.nodes[1].coord[0][0]-self.nodes[0].coord[0][0]
+        dy = self.nodes[1].coord[1][0]-self.nodes[0].coord[1][0]
+        dz = self.nodes[1].coord[2][0]-self.nodes[0].coord[2][0]
+
+        self.length = sqrt(dx**2 + dy**2 + dz**2)
+        EA_L3 = self.section.material.elastMod*self.section.area/(self.length**3)
+
+        self.K = EA_L3*np.array([[  dx**2,  dx*dy,  dx*dz, -dx**2, -dx*dy, -dx*dz],
+                                 [  dx*dy,  dy**2,  dy*dz, -dx*dy, -dy**2, -dy*dz],
+                                 [  dx*dz,  dy*dz,  dz**2, -dx*dz, -dy*dz, -dz**2],
+                                 [ -dx**2, -dx*dy, -dx*dz,  dx**2,  dx*dy,  dx*dz], 
+                                 [ -dx*dy, -dy**2, -dy*dz,  dx*dy,  dy**2,  dy*dz], 
+                                 [ -dx*dz, -dy*dz, -dz**2,  dx*dz,  dy*dz,  dz**2]])
 
 
-	def calcForces(self,u,sol):
-		'''
-	Calculate the internal element forces using
-	the element stiffness matrix and the
-	displacement vector.
-	'''
-		dx = self.nodes[1].coord[0][0]-self.nodes[0].coord[0][0]
-		dy = self.nodes[1].coord[1][0]-self.nodes[0].coord[1][0]
-		dz = self.nodes[1].coord[2][0]-self.nodes[0].coord[2][0]
-		dxu = u[3] - u[0]
-		dyu = u[4] - u[1]
-		dzu = u[5] - u[2]
-		strain = dx*dxu + dy*dyu + dz*dzu
-		nodeforce = self.K.dot(u)
-		self.solutions[sol]['elementforce'] = [0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0.]
-		if strain < 0:
-			self.solutions[sol]['elementforce'][0] = -sqrt(abs(nodeforce[0]**2 + nodeforce[1]**2 + nodeforce[2]**2))
-		else:
-			self.solutions[sol]['elementforce'][0] = sqrt(abs(nodeforce[0]**2 + nodeforce[1]**2 + nodeforce[2]**2))
+    def calcMassMatrix(self):
+        '''
+    Calculate the element mass matrix using the
+    lumped mass matrix method.
+    '''
+        self.M = np.identity(6)*(self.section.material.density*self.section.area*self.length*0.5)
 
 
-	def calcStrain(self,u,calcStrain,calcStress,sol):
-		'''
-	Use the element strain-displacement matrix and 
-	node displacements to find stresses and strains
-	in element.
-	'''
-		dx = self.nodes[1].coord[0][0]-self.nodes[0].coord[0][0]
-		dy = self.nodes[1].coord[1][0]-self.nodes[0].coord[1][0]
-		dz = self.nodes[1].coord[2][0]-self.nodes[0].coord[2][0]
-		dxu = u[3] - u[0]
-		dyu = u[4] - u[1]
-		dzu = u[5] - u[2]
-		strain = abs(dx*dxu + dy*dyu + dz*dzu)
-		stress = strain*self.section.material.elastMod
-		if calcStrain == True:
-			self.solutions[sol]['strain'] = {'nodal': {}}
-			self.solutions[sol]['strain']['nodal'][1] = {'VonMises': strain, 'MaxPrinc': strain, 'MinPrinc': strain/2., 'MaxShear': strain/2.}
-			self.solutions[sol]['strain']['nodal'][2] = {'VonMises': strain, 'MaxPrinc': strain, 'MinPrinc': strain/2., 'MaxShear': strain/2.}
-		if calcStress == True:
-			self.solutions[sol]['stress'] = {'nodal': {}}
-			self.solutions[sol]['stress']['nodal'][1] = {'VonMises': stress, 'MaxPrinc': stress, 'MinPrinc': stress/2., 'MaxShear': stress/2.}
-			self.solutions[sol]['stress']['nodal'][2] = {'VonMises': stress, 'MaxPrinc': stress, 'MinPrinc': stress/2., 'MaxShear': stress/2.}
+    def calcForces(self,u,sol):
+        '''
+    Calculate the internal element forces using
+    the element stiffness matrix and the
+    displacement vector.
+    '''
+        dx = self.nodes[1].coord[0][0]-self.nodes[0].coord[0][0]
+        dy = self.nodes[1].coord[1][0]-self.nodes[0].coord[1][0]
+        dz = self.nodes[1].coord[2][0]-self.nodes[0].coord[2][0]
+        dxu = u[3] - u[0]
+        dyu = u[4] - u[1]
+        dzu = u[5] - u[2]
+        strain = dx*dxu + dy*dyu + dz*dzu
+        nodeforce = self.K.dot(u)
+        self.solutions[sol]['elementforce'] = [0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0.]
+        if strain < 0:
+            self.solutions[sol]['elementforce'][0] = -sqrt(abs(nodeforce[0]**2 + nodeforce[1]**2 + nodeforce[2]**2))
+        else:
+            self.solutions[sol]['elementforce'][0] = sqrt(abs(nodeforce[0]**2 + nodeforce[1]**2 + nodeforce[2]**2))
+
+
+    def calcStrain(self,u,calcStrain,calcStress,sol):
+        '''
+    Use the element strain-displacement matrix and 
+    node displacements to find stresses and strains
+    in element.
+    '''
+        dx = self.nodes[1].coord[0][0]-self.nodes[0].coord[0][0]
+        dy = self.nodes[1].coord[1][0]-self.nodes[0].coord[1][0]
+        dz = self.nodes[1].coord[2][0]-self.nodes[0].coord[2][0]
+        dxu = u[3] - u[0]
+        dyu = u[4] - u[1]
+        dzu = u[5] - u[2]
+        strain = abs(dx*dxu + dy*dyu + dz*dzu)
+        stress = strain*self.section.material.elastMod
+        if calcStrain == True:
+            self.solutions[sol]['strain'] = {'nodal': {}}
+            self.solutions[sol]['strain']['nodal'][1] = {'VonMises': strain, 'MaxPrinc': strain, 'MinPrinc': strain/2., 'MaxShear': strain/2.}
+            self.solutions[sol]['strain']['nodal'][2] = {'VonMises': strain, 'MaxPrinc': strain, 'MinPrinc': strain/2., 'MaxShear': strain/2.}
+        if calcStress == True:
+            self.solutions[sol]['stress'] = {'nodal': {}}
+            self.solutions[sol]['stress']['nodal'][1] = {'VonMises': stress, 'MaxPrinc': stress, 'MinPrinc': stress/2., 'MaxShear': stress/2.}
+            self.solutions[sol]['stress']['nodal'][2] = {'VonMises': stress, 'MaxPrinc': stress, 'MinPrinc': stress/2., 'MaxShear': stress/2.}
 
 
 
 
 class BEAM2N(Element):
-	'''
+    '''
 Class for 3D beam element.
 Subclass of Element.
 '''
-	def __init__(self,number,sect,nodes):
-		super(BEAM2N,self).__init__(number,sect,nodes)
-		self.EFS = [[1,1,1,1,1,1],]*2
-		self.nodeFreedomSignature()
-		self.type = 'BEAM2N'
+    def __init__(self,number,sect,nodes):
+        super(BEAM2N,self).__init__(number,sect,nodes)
+        self.EFS = [[1,1,1,1,1,1],]*2
+        self.nodeFreedomSignature()
+        self.type = 'BEAM2N'
 
 
-	def nodeFreedomSignature(self):
-		'''
-	Update node freedom signature for nodes in element.
-	'''
-		for i in range(len(self.nodes)):
-			if self.nodes[i].NFS[0] == 0:
-				self.nodes[i].NFS[0] = 1
-			if self.nodes[i].NFS[1] == 0:
-				self.nodes[i].NFS[1] = 1
-			if self.nodes[i].NFS[2] == 0:
-				self.nodes[i].NFS[2] = 1
-			if self.nodes[i].NFS[3] == 0:
-				self.nodes[i].NFS[3] = 1
-			if self.nodes[i].NFS[4] == 0:
-				self.nodes[i].NFS[4] = 1
-			if self.nodes[i].NFS[5] == 0:
-				self.nodes[i].NFS[5] = 1
+    def nodeFreedomSignature(self):
+        '''
+    Update node freedom signature for nodes in element.
+    '''
+        for i in range(len(self.nodes)):
+            if self.nodes[i].NFS[0] == 0:
+                self.nodes[i].NFS[0] = 1
+            if self.nodes[i].NFS[1] == 0:
+                self.nodes[i].NFS[1] = 1
+            if self.nodes[i].NFS[2] == 0:
+                self.nodes[i].NFS[2] = 1
+            if self.nodes[i].NFS[3] == 0:
+                self.nodes[i].NFS[3] = 1
+            if self.nodes[i].NFS[4] == 0:
+                self.nodes[i].NFS[4] = 1
+            if self.nodes[i].NFS[5] == 0:
+                self.nodes[i].NFS[5] = 1
 
 
-	def setOrientation(self,orient='None'):
-		'''
-	Sets the element orientation which is used
-	when calculating the stiffness matrix.
-	
-	If orient == 'None', the orientation is set
-	to a default, where the "weak" bending axis
-	(y-axis) is set to point as much upwards as
-	possible given the direction x1 --> x2.
-	
-	If x1 --> x2 is vertical, then y1 --> y2
-	is set to be the same as the global negative
-	x-axis.
-	
-	orient = {'x-vec': [x, y, z],	x-vector specified by user
-			  'y-vec': [x, y, z]}	y-vector specified by user
-	'''
-		x21 = self.nodes[1].coord[0][0]-self.nodes[0].coord[0][0]
-		y21 = self.nodes[1].coord[1][0]-self.nodes[0].coord[1][0]
-		z21 = self.nodes[1].coord[2][0]-self.nodes[0].coord[2][0]
+    def setOrientation(self,orient='None'):
+        '''
+    Sets the element orientation which is used
+    when calculating the stiffness matrix.
+    
+    If orient == 'None', the orientation is set
+    to a default, where the "weak" bending axis
+    (y-axis) is set to point as much upwards as
+    possible given the direction x1 --> x2.
+    
+    If x1 --> x2 is vertical, then y1 --> y2
+    is set to be the same as the global negative
+    x-axis.
+    
+    orient = {'x-vec': [x, y, z],	x-vector specified by user
+              'y-vec': [x, y, z]}	y-vector specified by user
+    '''
+        x21 = self.nodes[1].coord[0][0]-self.nodes[0].coord[0][0]
+        y21 = self.nodes[1].coord[1][0]-self.nodes[0].coord[1][0]
+        z21 = self.nodes[1].coord[2][0]-self.nodes[0].coord[2][0]
 
-		self.length = sqrt(x21**2 + y21**2 + z21**2)
+        self.length = sqrt(x21**2 + y21**2 + z21**2)
 
-		x1 = self.nodes[0].coord[0][0]
-		x2 = self.nodes[1].coord[0][0]
-		y1 = self.nodes[0].coord[1][0]
-		y2 = self.nodes[1].coord[1][0]
-		z1 = self.nodes[0].coord[2][0]
-		z2 = self.nodes[1].coord[2][0]
+        x1 = self.nodes[0].coord[0][0]
+        x2 = self.nodes[1].coord[0][0]
+        y1 = self.nodes[0].coord[1][0]
+        y2 = self.nodes[1].coord[1][0]
+        z1 = self.nodes[0].coord[2][0]
+        z2 = self.nodes[1].coord[2][0]
 
-		if orient != 'None':
-			if x21 < 0. and orient['x-vec'][0] < 0.:
-				xv = np.array([x21, y21, z21])
-			elif x21 >= 0. and orient['x-vec'][0] >= 0.:
-				xv = np.array([x21, y21, z21])
-			else:
-				# if node order not alligned with beam orientation,
-				# switch nodes 1 and 2 to allign them
-				self.nodes[0], self.nodes[1] = self.nodes[1], self.nodes[0]
-				x21 = self.nodes[1].coord[0][0]-self.nodes[0].coord[0][0]
-				y21 = self.nodes[1].coord[1][0]-self.nodes[0].coord[1][0]
-				z21 = self.nodes[1].coord[2][0]-self.nodes[0].coord[2][0]
-				xv = np.array([x21, y21, z21])
-				x1 = self.nodes[0].coord[0][0]
-				x2 = self.nodes[1].coord[0][0]
-				y1 = self.nodes[0].coord[1][0]
-				y2 = self.nodes[1].coord[1][0]
-				z1 = self.nodes[0].coord[2][0]
-				z2 = self.nodes[1].coord[2][0]
-			xu = xv/self.length
-			n1_offset = np.array([x1,y1,z1]) + np.array(orient['y-vec'])
-			n2_offset = np.array([x2,y2,z2]) + np.array(orient['y-vec'])
+        if orient != 'None':
+            if x21 < 0. and orient['x-vec'][0] < 0.:
+                xv = np.array([x21, y21, z21])
+            elif x21 >= 0. and orient['x-vec'][0] >= 0.:
+                xv = np.array([x21, y21, z21])
+            else:
+                # if node order not alligned with beam orientation,
+                # switch nodes 1 and 2 to allign them
+                self.nodes[0], self.nodes[1] = self.nodes[1], self.nodes[0]
+                x21 = self.nodes[1].coord[0][0]-self.nodes[0].coord[0][0]
+                y21 = self.nodes[1].coord[1][0]-self.nodes[0].coord[1][0]
+                z21 = self.nodes[1].coord[2][0]-self.nodes[0].coord[2][0]
+                xv = np.array([x21, y21, z21])
+                x1 = self.nodes[0].coord[0][0]
+                x2 = self.nodes[1].coord[0][0]
+                y1 = self.nodes[0].coord[1][0]
+                y2 = self.nodes[1].coord[1][0]
+                z1 = self.nodes[0].coord[2][0]
+                z2 = self.nodes[1].coord[2][0]
+            xu = xv/self.length
+            n1_offset = np.array([x1,y1,z1]) + np.array(orient['y-vec'])
+            n2_offset = np.array([x2,y2,z2]) + np.array(orient['y-vec'])
 
-		else:
-			if abs(x21) < 0.001 and abs(y21) > 0.001:
-				n1_offset = np.array([x1-1, y1, z1])
-				n2_offset = np.array([x2-1, y2, z2])
-			else:
-				n1_offset = np.array([x1, y1+1, z1])
-				n2_offset = np.array([x2, y2+1, z2])
-			xv = np.array([x21, y21, z21])
-			xu = xv/self.length
+        else:
+            if abs(x21) < 0.001 and abs(y21) > 0.001:
+                n1_offset = np.array([x1-1, y1, z1])
+                n2_offset = np.array([x2-1, y2, z2])
+            else:
+                n1_offset = np.array([x1, y1+1, z1])
+                n2_offset = np.array([x2, y2+1, z2])
+            xv = np.array([x21, y21, z21])
+            xu = xv/self.length
 
-		n_offset = n1_offset + 0.5*(n2_offset-n1_offset)
+        n_offset = n1_offset + 0.5*(n2_offset-n1_offset)
 
-		ov = n_offset - np.array([x1,y1,z1])
-		yv = ov - np.dot(ov,xu)*xu
-		mag = sqrt(yv[0]**2 + yv[1]**2 + yv[2]**2)
-		if mag == 0.:
-			yu = yv
-		else:
-			yu = yv/mag
-		zu = np.cross(xu, yu)
+        ov = n_offset - np.array([x1,y1,z1])
+        yv = ov - np.dot(ov,xu)*xu
+        mag = sqrt(yv[0]**2 + yv[1]**2 + yv[2]**2)
+        if mag == 0.:
+            yu = yv
+        else:
+            yu = yv/mag
+        zu = np.cross(xu, yu)
 
-		self.orientation = {'x-vec': xu,
-							'y-vec': yu,
-							'z-vec': zu}
+        self.orientation = {'x-vec': xu,
+                            'y-vec': yu,
+                            'z-vec': zu}
 
-		txx = xu[0]
-		txy = xu[1]
-		txz = xu[2]
-		tyx = yu[0]
-		tyy = yu[1]
-		tyz = yu[2]
-		tzx = zu[0]
-		tzy = zu[1]
-		tzz = zu[2]
+        txx = xu[0]
+        txy = xu[1]
+        txz = xu[2]
+        tyx = yu[0]
+        tyy = yu[1]
+        tyz = yu[2]
+        tzx = zu[0]
+        tzy = zu[1]
+        tzz = zu[2]
 
-		self.T_elm = np.array([[ txx, txy, txz,   0,   0,   0,   0,   0,   0,   0,   0,   0],
-							   [ tyx, tyy, tyz,   0,   0,   0,   0,   0,   0,   0,   0,   0],
-							   [ tzx, tzy, tzz,   0,   0,   0,   0,   0,   0,   0,   0,   0],
-							   [   0,   0,   0, txx, txy, txz,   0,   0,   0,   0,   0,   0],
-							   [   0,   0,   0, tyx, tyy, tyz,   0,   0,   0,   0,   0,   0],
-							   [   0,   0,   0, tzx, tzy, tzz,   0,   0,   0,   0,   0,   0],
-							   [   0,   0,   0,   0,   0,   0, txx, txy, txz,   0,   0,   0],
-							   [   0,   0,   0,   0,   0,   0, tyx, tyy, tyz,   0,   0,   0],
-							   [   0,   0,   0,   0,   0,   0, tzx, tzy, tzz,   0,   0,   0],
-							   [   0,   0,   0,   0,   0,   0,   0,   0,   0, txx, txy, txz],
-							   [   0,   0,   0,   0,   0,   0,   0,   0,   0, tyx, tyy, tyz],
-							   [   0,   0,   0,   0,   0,   0,   0,   0,   0, tzx, tzy, tzz]])
-
-
-	def calcStiffnessMatrix(self):
-		'''
-	Calculate the element stiffness matrix.
-	'''
-		EA   = self.section.material.elastMod*self.section.area
-		EIzz = self.section.material.elastMod*self.section.Izz
-		EIyy = self.section.material.elastMod*self.section.Iyy
-		GJ   = self.section.material.shearMod*self.section.Jxx
-		L    = self.length
-
-		ra  = EA/L
-		rx  = GJ/L
-		ry  = (2*EIyy)/L
-		ry2 = (6*EIyy)/(L**2)
-		ry3 = (12*EIyy)/(L**3)
-		rz  = (2*EIzz)/L
-		rz2 = (6*EIzz)/(L**2)
-		rz3 = (12*EIzz)/(L**3)
-
-		K_beam = np.array([[  ra,   0,   0,   0,   0,   0, -ra,   0,   0,   0,   0,   0],
-						   [   0, rz3,   0,   0,   0, rz2,   0,-rz3,   0,   0,   0, rz2],
-						   [   0,   0, ry3,   0,-ry2,   0,   0,   0,-ry3,   0,-ry2,   0],
-						   [   0,   0,   0,  rx,   0,   0,   0,   0,   0, -rx,   0,   0],
-						   [   0,   0,-ry2,   0,2*ry,   0,   0,   0, ry2,   0,  ry,   0],
-						   [   0, rz2,   0,   0,   0,2*rz,   0,-rz2,   0,   0,   0,  rz],
-						   [ -ra,   0,   0,   0,   0,   0,  ra,   0,   0,   0,   0,   0],
-						   [   0,-rz3,   0,   0,   0,-rz2,   0, rz3,   0,   0,   0,-rz2],
-						   [   0,   0,-ry3,   0, ry2,   0,   0,   0, ry3,   0, ry2,   0],
-						   [   0,   0,   0, -rx,   0,   0,   0,   0,   0,  rx,   0,   0],
-						   [   0,   0,-ry2,   0,  ry,   0,   0,   0, ry2,   0,2*ry,   0],
-						   [   0, rz2,   0,   0,   0,  rz,   0,-rz2,   0,   0,   0,2*rz]])
-
-		self.K = ((self.T_elm.transpose().dot(K_beam)).dot(self.T_elm))
+        self.T_elm = np.array([[ txx, txy, txz,   0,   0,   0,   0,   0,   0,   0,   0,   0],
+                               [ tyx, tyy, tyz,   0,   0,   0,   0,   0,   0,   0,   0,   0],
+                               [ tzx, tzy, tzz,   0,   0,   0,   0,   0,   0,   0,   0,   0],
+                               [   0,   0,   0, txx, txy, txz,   0,   0,   0,   0,   0,   0],
+                               [   0,   0,   0, tyx, tyy, tyz,   0,   0,   0,   0,   0,   0],
+                               [   0,   0,   0, tzx, tzy, tzz,   0,   0,   0,   0,   0,   0],
+                               [   0,   0,   0,   0,   0,   0, txx, txy, txz,   0,   0,   0],
+                               [   0,   0,   0,   0,   0,   0, tyx, tyy, tyz,   0,   0,   0],
+                               [   0,   0,   0,   0,   0,   0, tzx, tzy, tzz,   0,   0,   0],
+                               [   0,   0,   0,   0,   0,   0,   0,   0,   0, txx, txy, txz],
+                               [   0,   0,   0,   0,   0,   0,   0,   0,   0, tyx, tyy, tyz],
+                               [   0,   0,   0,   0,   0,   0,   0,   0,   0, tzx, tzy, tzz]])
 
 
-	def calcMassMatrix(self):
-		'''
-	Calculate the element mass matrix using the
-	lumped mass matrix method.
-	'''
-		self.M = np.identity(12)*(self.section.material.density*self.section.area*self.length*0.5)
-		self.M[3][3] = self.M[3][3]*((self.length**2)/12)
-		self.M[4][4] = self.M[4][4]*((self.length**2)/12)
-		self.M[5][5] = self.M[5][5]*((self.length**2)/12)
-		self.M[9][9] = self.M[9][9]*((self.length**2)/12)
-		self.M[10][10] = self.M[10][10]*((self.length**2)/12)
-		self.M[11][11] = self.M[11][11]*((self.length**2)/12)
+    def calcStiffnessMatrix(self):
+        '''
+    Calculate the element stiffness matrix.
+    '''
+        EA   = self.section.material.elastMod*self.section.area
+        EIzz = self.section.material.elastMod*self.section.Izz
+        EIyy = self.section.material.elastMod*self.section.Iyy
+        GJ   = self.section.material.shearMod*self.section.Jxx
+        L    = self.length
+
+        ra  = EA/L
+        rx  = GJ/L
+        ry  = (2*EIyy)/L
+        ry2 = (6*EIyy)/(L**2)
+        ry3 = (12*EIyy)/(L**3)
+        rz  = (2*EIzz)/L
+        rz2 = (6*EIzz)/(L**2)
+        rz3 = (12*EIzz)/(L**3)
+
+        K_beam = np.array([[  ra,   0,   0,   0,   0,   0, -ra,   0,   0,   0,   0,   0],
+                           [   0, rz3,   0,   0,   0, rz2,   0,-rz3,   0,   0,   0, rz2],
+                           [   0,   0, ry3,   0,-ry2,   0,   0,   0,-ry3,   0,-ry2,   0],
+                           [   0,   0,   0,  rx,   0,   0,   0,   0,   0, -rx,   0,   0],
+                           [   0,   0,-ry2,   0,2*ry,   0,   0,   0, ry2,   0,  ry,   0],
+                           [   0, rz2,   0,   0,   0,2*rz,   0,-rz2,   0,   0,   0,  rz],
+                           [ -ra,   0,   0,   0,   0,   0,  ra,   0,   0,   0,   0,   0],
+                           [   0,-rz3,   0,   0,   0,-rz2,   0, rz3,   0,   0,   0,-rz2],
+                           [   0,   0,-ry3,   0, ry2,   0,   0,   0, ry3,   0, ry2,   0],
+                           [   0,   0,   0, -rx,   0,   0,   0,   0,   0,  rx,   0,   0],
+                           [   0,   0,-ry2,   0,  ry,   0,   0,   0, ry2,   0,2*ry,   0],
+                           [   0, rz2,   0,   0,   0,  rz,   0,-rz2,   0,   0,   0,2*rz]])
+
+        self.K = ((self.T_elm.transpose().dot(K_beam)).dot(self.T_elm))
 
 
-	def calcEquivalentNodalForces(self,distForce,freeDOFs):
-		'''
-	Calculate the equivalent nodal forces from
-	a distributed load on element.
-	distForce 			   - force vector per element length
-	self.eqNodeForcesLocal - equivalent node forces in local
-							 reference frame
-	self.eqNodeForces	   - equivalent node forces in global
-							 reference frame
-	'''
-		F = np.dot(self.T_elm[:3,:3],distForce)
-		self.eqNodeForcesLocal = [0.]*12
-		# fx1 and fx2
-		self.eqNodeForcesLocal[0] = F[0]*self.length/2.			# fx1
-		self.eqNodeForcesLocal[6] = F[0]*self.length/2.			# fx2
-		# fy1 and fy2
-		if freeDOFs[1] == freeDOFs[7] == 1:
-			self.eqNodeForcesLocal[1] = F[1]*self.length/2.		# fy1
-			self.eqNodeForcesLocal[7] = F[1]*self.length/2.		# fy2
-		elif freeDOFs[1] == 1 and freeDOFs[7] == 0:
-			self.eqNodeForcesLocal[1] = F[1]*self.length*5./8.	# fy1
-			self.eqNodeForcesLocal[7] = F[1]*self.length*3./8.	# fy2
-		elif freeDOFs[1] == 0 and freeDOFs[7] == 1:
-			self.eqNodeForcesLocal[1] = F[1]*self.length*3./8.	# fy1
-			self.eqNodeForcesLocal[7] = F[1]*self.length*5./8.	# fy2
-		else:
-			print('\n\tElement', self.number, 'not restrained in y-direction?')
-		# fz1 and fz2
-		if freeDOFs[2] == freeDOFs[8] == 1:
-			self.eqNodeForcesLocal[2] = F[2]*self.length/2.		# fz1
-			self.eqNodeForcesLocal[8] = F[2]*self.length/2.		# fz2
-		elif freeDOFs[2] == 1 and freeDOFs[8] == 0:
-			self.eqNodeForcesLocal[2] = F[2]*self.length*5./8.	# fz1
-			self.eqNodeForcesLocal[8] = F[2]*self.length*3./8.	# fz2
-		elif freeDOFs[2] == 0 and freeDOFs[8] == 1:
-			self.eqNodeForcesLocal[2] = F[2]*self.length*3./8.	# fz1
-			self.eqNodeForcesLocal[8] = F[2]*self.length*5./8.	# fz2
-		else:
-			print('\n\tElement', self.number, 'not restrained in z-direction?')
-		# my1 and my2
-		if freeDOFs[4] == freeDOFs[10] == 1:
-			self.eqNodeForcesLocal[4]  =  F[2]*(self.length**2)/12.	# my1
-			self.eqNodeForcesLocal[10] = -F[2]*(self.length**2)/12.	# my2
-		elif freeDOFs[4] == 1 and freeDOFs[10] == 0:
-			self.eqNodeForcesLocal[4]  =  F[2]*(self.length**2)/8.	# my1
-		elif freeDOFs[4] == 0 and freeDOFs[10] == 1:
-			self.eqNodeForcesLocal[10] = -F[2]*(self.length**2)/8.	# my2
-		else:
-			pass
-		if freeDOFs[5] == freeDOFs[11] == 1:
-			self.eqNodeForcesLocal[5]  =  F[1]*(self.length**2)/12.	# mz1
-			self.eqNodeForcesLocal[11] = -F[1]*(self.length**2)/12.	# mz2
-		elif freeDOFs[5] == 1 and freeDOFs[10] == 0:
-			self.eqNodeForcesLocal[5]  =  F[1]*(self.length**2)/8.	# mz1
-		elif freeDOFs[5] == 0 and freeDOFs[10] == 1:
-			self.eqNodeForcesLocal[11] = -F[1]*(self.length**2)/8.	# mz2
-		else:
-			pass
-		self.eqNodeForces = np.linalg.inv(self.T_elm).dot(self.eqNodeForcesLocal)
+    def calcMassMatrix(self):
+        '''
+    Calculate the element mass matrix using the
+    lumped mass matrix method.
+    '''
+        self.M = np.identity(12)*(self.section.material.density*self.section.area*self.length*0.5)
+        self.M[3][3] = self.M[3][3]*((self.length**2)/12)
+        self.M[4][4] = self.M[4][4]*((self.length**2)/12)
+        self.M[5][5] = self.M[5][5]*((self.length**2)/12)
+        self.M[9][9] = self.M[9][9]*((self.length**2)/12)
+        self.M[10][10] = self.M[10][10]*((self.length**2)/12)
+        self.M[11][11] = self.M[11][11]*((self.length**2)/12)
 
 
-	def calcForces(self,u,sol):
-		'''
-	Calculate the internal element forces using
-	the element stiffness matrix and the
-	displacement vector.
-	'''
-		u_local = self.T_elm.dot(u)
-		K = self.T_elm.dot(self.K).dot(self.T_elm.T)
-		nodeforce = K.dot(u_local)
-		self.solutions[sol]['elementforce'] = [0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0.]
-		self.solutions[sol]['elementforce'][0] = ((self.section.area*self.section.material.elastMod)/self.length)*(u_local[6]-u_local[0])
-		self.solutions[sol]['elementforce'][1:6] = nodeforce[1:6]
-		self.solutions[sol]['elementforce'][6:] = nodeforce[7:]
+    def calcEquivalentNodalForces(self,distForce,freeDOFs):
+        '''
+    Calculate the equivalent nodal forces from
+    a distributed load on element.
+    distForce 			   - force vector per element length
+    self.eqNodeForcesLocal - equivalent node forces in local
+                             reference frame
+    self.eqNodeForces	   - equivalent node forces in global
+                             reference frame
+    '''
+        F = np.dot(self.T_elm[:3,:3],distForce)
+        self.eqNodeForcesLocal = [0.]*12
+        # fx1 and fx2
+        self.eqNodeForcesLocal[0] = F[0]*self.length/2.			# fx1
+        self.eqNodeForcesLocal[6] = F[0]*self.length/2.			# fx2
+        # fy1 and fy2
+        if freeDOFs[1] == freeDOFs[7] == 1:
+            self.eqNodeForcesLocal[1] = F[1]*self.length/2.		# fy1
+            self.eqNodeForcesLocal[7] = F[1]*self.length/2.		# fy2
+        elif freeDOFs[1] == 1 and freeDOFs[7] == 0:
+            self.eqNodeForcesLocal[1] = F[1]*self.length*5./8.	# fy1
+            self.eqNodeForcesLocal[7] = F[1]*self.length*3./8.	# fy2
+        elif freeDOFs[1] == 0 and freeDOFs[7] == 1:
+            self.eqNodeForcesLocal[1] = F[1]*self.length*3./8.	# fy1
+            self.eqNodeForcesLocal[7] = F[1]*self.length*5./8.	# fy2
+        else:
+            print('\n\tElement', self.number, 'not restrained in y-direction?')
+        # fz1 and fz2
+        if freeDOFs[2] == freeDOFs[8] == 1:
+            self.eqNodeForcesLocal[2] = F[2]*self.length/2.		# fz1
+            self.eqNodeForcesLocal[8] = F[2]*self.length/2.		# fz2
+        elif freeDOFs[2] == 1 and freeDOFs[8] == 0:
+            self.eqNodeForcesLocal[2] = F[2]*self.length*5./8.	# fz1
+            self.eqNodeForcesLocal[8] = F[2]*self.length*3./8.	# fz2
+        elif freeDOFs[2] == 0 and freeDOFs[8] == 1:
+            self.eqNodeForcesLocal[2] = F[2]*self.length*3./8.	# fz1
+            self.eqNodeForcesLocal[8] = F[2]*self.length*5./8.	# fz2
+        else:
+            print('\n\tElement', self.number, 'not restrained in z-direction?')
+        # my1 and my2
+        if freeDOFs[4] == freeDOFs[10] == 1:
+            self.eqNodeForcesLocal[4]  =  F[2]*(self.length**2)/12.	# my1
+            self.eqNodeForcesLocal[10] = -F[2]*(self.length**2)/12.	# my2
+        elif freeDOFs[4] == 1 and freeDOFs[10] == 0:
+            self.eqNodeForcesLocal[4]  =  F[2]*(self.length**2)/8.	# my1
+        elif freeDOFs[4] == 0 and freeDOFs[10] == 1:
+            self.eqNodeForcesLocal[10] = -F[2]*(self.length**2)/8.	# my2
+        else:
+            pass
+        if freeDOFs[5] == freeDOFs[11] == 1:
+            self.eqNodeForcesLocal[5]  =  F[1]*(self.length**2)/12.	# mz1
+            self.eqNodeForcesLocal[11] = -F[1]*(self.length**2)/12.	# mz2
+        elif freeDOFs[5] == 1 and freeDOFs[10] == 0:
+            self.eqNodeForcesLocal[5]  =  F[1]*(self.length**2)/8.	# mz1
+        elif freeDOFs[5] == 0 and freeDOFs[10] == 1:
+            self.eqNodeForcesLocal[11] = -F[1]*(self.length**2)/8.	# mz2
+        else:
+            pass
+        self.eqNodeForces = np.linalg.inv(self.T_elm).dot(self.eqNodeForcesLocal)
 
-		if hasattr(self,'eqNodeForcesLocal'):
-			self.solutions[sol]['elementforce'][0] += self.eqNodeForcesLocal[0]
-			self.solutions[sol]['elementforce'][1] -= self.eqNodeForcesLocal[1]
-			self.solutions[sol]['elementforce'][2] -= self.eqNodeForcesLocal[2]
-			self.solutions[sol]['elementforce'][3] -= self.eqNodeForcesLocal[3]
-			self.solutions[sol]['elementforce'][4] -= self.eqNodeForcesLocal[4]
-			self.solutions[sol]['elementforce'][5] -= self.eqNodeForcesLocal[5]
-			self.solutions[sol]['elementforce'][6] -= self.eqNodeForcesLocal[7]
-			self.solutions[sol]['elementforce'][7] -= self.eqNodeForcesLocal[8]
-			self.solutions[sol]['elementforce'][8] -= self.eqNodeForcesLocal[9]
-			self.solutions[sol]['elementforce'][9] -= self.eqNodeForcesLocal[10]
-			self.solutions[sol]['elementforce'][10] -= self.eqNodeForcesLocal[11]
+
+    def calcForces(self,u,sol):
+        '''
+    Calculate the internal element forces using
+    the element stiffness matrix and the
+    displacement vector.
+    '''
+        u_local = self.T_elm.dot(u)
+        K = self.T_elm.dot(self.K).dot(self.T_elm.T)
+        nodeforce = K.dot(u_local)
+        self.solutions[sol]['elementforce'] = [0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0.]
+        self.solutions[sol]['elementforce'][0] = ((self.section.area*self.section.material.elastMod)/self.length)*(u_local[6]-u_local[0])
+        self.solutions[sol]['elementforce'][1:6] = nodeforce[1:6]
+        self.solutions[sol]['elementforce'][6:] = nodeforce[7:]
+
+        if hasattr(self,'eqNodeForcesLocal'):
+            self.solutions[sol]['elementforce'][0] += self.eqNodeForcesLocal[0]
+            self.solutions[sol]['elementforce'][1] -= self.eqNodeForcesLocal[1]
+            self.solutions[sol]['elementforce'][2] -= self.eqNodeForcesLocal[2]
+            self.solutions[sol]['elementforce'][3] -= self.eqNodeForcesLocal[3]
+            self.solutions[sol]['elementforce'][4] -= self.eqNodeForcesLocal[4]
+            self.solutions[sol]['elementforce'][5] -= self.eqNodeForcesLocal[5]
+            self.solutions[sol]['elementforce'][6] -= self.eqNodeForcesLocal[7]
+            self.solutions[sol]['elementforce'][7] -= self.eqNodeForcesLocal[8]
+            self.solutions[sol]['elementforce'][8] -= self.eqNodeForcesLocal[9]
+            self.solutions[sol]['elementforce'][9] -= self.eqNodeForcesLocal[10]
+            self.solutions[sol]['elementforce'][10] -= self.eqNodeForcesLocal[11]
 
 
-	def calcStrain(self,u,calcStrain,calcStress,sol): ### NOT READY
-		'''
-	Use the elementforces to find maximum/minimum
-	stresses and strains at nodes in element. 
-	'''
-		strain = np.nan
-		stress = np.nan
-		if calcStrain == True:
-			self.solutions[sol]['strain'] = {'nodal': {}}
-			self.solutions[sol]['strain']['nodal'][1] = {'VonMises': 0., 'MaxPrinc': 0., 'MinPrinc': 0., 'MaxShear': 0.}
-			self.solutions[sol]['strain']['nodal'][2] = {'VonMises': 0., 'MaxPrinc': 0., 'MinPrinc': 0., 'MaxShear': 0.}
-		if calcStress == True:
-			self.solutions[sol]['stress'] = {'nodal': {}}
-			self.solutions[sol]['stress']['nodal'][1] = {'VonMises': 0., 'MaxPrinc': 0., 'MinPrinc': 0., 'MaxShear': 0.}
-			self.solutions[sol]['stress']['nodal'][2] = {'VonMises': 0., 'MaxPrinc': 0., 'MinPrinc': 0., 'MaxShear': 0.}
+    def calcStrain(self,u,calcStrain,calcStress,sol):
+        '''
+    Recover section stresses/strains from element forces:
+    axial, bending, transverse shear, approx. torsion, VonMises.
+        '''
+        computeBeamStressStrain(self, u, calcStrain, calcStress, sol, is2d=False)
 
 
 
 
 
-class PLATE3N(Element):
-	'''
-Class for triangular 3-node plate element.
-Subclass of Element.
+# -------------------------------------------------------------------
+# Flat facet shell elements: membrane + Mindlin bending.
+# Local triad per element; 6 DOFs/node (soft drilling).
+# -------------------------------------------------------------------
+
+
+def _unit(v):
+    n = sqrt(float(np.dot(v, v)))
+    if n < 1.0e-30:
+        raise ValueError('zero-length shell edge / normal')
+    return v / n
+
+
+class FlatShell(Element):
+    '''
+Shared flat-shell helpers: local frame, 6-DOF transform,
+drilling stabilisation, stress recovery.
+Local DOF order per node: [ul, vl, wl, βx, βy, βz].
 '''
-	pass
+    n_nodes = 0
+
+    def nodeFreedomSignature(self):
+        for node in self.nodes:
+            for k in range(6):
+                if node.NFS[k] == 0:
+                    node.NFS[k] = 1
+
+    def setupLocalFrame(self):
+        '''Orthonormal triad and in-plane (x,y) nodal coordinates.'''
+        p = [np.array([n.coord[0][0], n.coord[1][0], n.coord[2][0]], dtype=float)
+             for n in self.nodes]
+        e1 = _unit(p[1] - p[0])
+        # Normal from first triangle of the facet
+        e3 = np.cross(p[1] - p[0], p[2] - p[0])
+        if self.n_nodes >= 4:
+            e3 = e3 + np.cross(p[2] - p[0], p[3] - p[0])
+        e3 = _unit(e3)
+        e2 = _unit(np.cross(e3, e1))
+        # Re-orthogonalise e1 in plane
+        e1 = _unit(np.cross(e2, e3))
+        self.e1 = e1
+        self.e2 = e2
+        self.e3 = e3
+        self.R = np.column_stack((e1, e2, e3))  # local → global
+        origin = p[0]
+        self.xy = np.zeros((self.n_nodes, 2))
+        for i, pi in enumerate(p):
+            d = pi - origin
+            self.xy[i, 0] = float(np.dot(d, e1))
+            self.xy[i, 1] = float(np.dot(d, e2))
+
+    def transformMatrix(self):
+        '''u_local = T u_global, T block-diagonal with R.T per node (6×6).'''
+        nn = self.n_nodes
+        nd = 6 * nn
+        T = np.zeros((nd, nd))
+        Rt = self.R.T
+        for i in range(nn):
+            b = 6 * i
+            T[b:b + 3, b:b + 3] = Rt
+            T[b + 3:b + 6, b + 3:b + 6] = Rt
+        return T
+
+    def addDrilling(self, K_local, area):
+        E = self.section.material.elastMod
+        t = self.section.thickness
+        kd = 1.0e-4 * E * t * abs(area)
+        for i in range(self.n_nodes):
+            K_local[6 * i + 5, 6 * i + 5] += kd
+
+    def toGlobalStiffness(self, K_local):
+        T = self.transformMatrix()
+        return T.T.dot(K_local).dot(T)
+
+    def localDisplacements(self, u_global):
+        T = self.transformMatrix()
+        return T.dot(np.asarray(u_global, dtype=float).reshape(-1))
+
+    def expandMembraneB(self, Bm):
+        '''Bm is 3 × (2*nn) on [u,v,...] → 3 × (6*nn) on full local DOFs.'''
+        nn = self.n_nodes
+        B = np.zeros((3, 6 * nn))
+        for i in range(nn):
+            B[:, 6 * i] = Bm[:, 2 * i]
+            B[:, 6 * i + 1] = Bm[:, 2 * i + 1]
+        return B
+
+    def expandBendingB(self, Bb, Bs):
+        '''Bb 3×(3*nn), Bs 2×(3*nn) on [w,βx,βy] → full local DOFs.'''
+        nn = self.n_nodes
+        Bb6 = np.zeros((3, 6 * nn))
+        Bs6 = np.zeros((2, 6 * nn))
+        for i in range(nn):
+            Bb6[:, 6 * i + 2] = Bb[:, 3 * i]
+            Bb6[:, 6 * i + 3] = Bb[:, 3 * i + 1]
+            Bb6[:, 6 * i + 4] = Bb[:, 3 * i + 2]
+            Bs6[:, 6 * i + 2] = Bs[:, 3 * i]
+            Bs6[:, 6 * i + 3] = Bs[:, 3 * i + 1]
+            Bs6[:, 6 * i + 4] = Bs[:, 3 * i + 2]
+        return Bb6, Bs6
+
+    def storeFieldResults(self, sol, calcStrain, calcStress, membrane_eps, kappa, gamma,
+                          bucket='nodal', key=1):
+        h = self.section.thickness
+        Em = self.section.E
+        Db = self.section.Db
+        Ds = self.section.Ds
+        if calcStrain:
+            if 'strain' not in self.solutions[sol]:
+                self.solutions[sol]['strain'] = {'nodal': {}, 'int_points': {}}
+            if bucket not in self.solutions[sol]['strain']:
+                self.solutions[sol]['strain'][bucket] = {}
+            # Combined Voigt-like: membrane strain for enrichment
+            self.solutions[sol]['strain'][bucket][key] = {
+                'strain_tensor': np.array(membrane_eps, dtype=float),
+                'kappa_x': float(kappa[0]),
+                'kappa_y': float(kappa[1]),
+                'kappa_xy': float(kappa[2]),
+                'gamma_x': float(gamma[0]),
+                'gamma_y': float(gamma[1]),
+                'VonMises': 0., 'MaxPrinc': 0., 'MinPrinc': 0., 'MaxShear': 0.,
+            }
+        if calcStress:
+            if 'stress' not in self.solutions[sol]:
+                self.solutions[sol]['stress'] = {'nodal': {}, 'int_points': {}}
+            if bucket not in self.solutions[sol]['stress']:
+                self.solutions[sol]['stress'][bucket] = {}
+            Nm = Em.dot(membrane_eps)  # membrane forces / thickness → stress
+            # Em already gives membrane stress for plane stress with strain
+            M = Db.dot(kappa)
+            Q = Ds.dot(gamma)
+            scale = 6.0 / (h * h) if h != 0.0 else 0.0
+            # Top surface = membrane ± bending
+            sx = float(Nm[0]) + scale * float(M[0])
+            sy = float(Nm[1]) + scale * float(M[1])
+            sxy = float(Nm[2]) + scale * float(M[2])
+            self.solutions[sol]['stress'][bucket][key] = {
+                'stress_tensor': np.array([sx, sy, sxy], dtype=float),
+                'M_xx': float(M[0]),
+                'M_yy': float(M[1]),
+                'M_xy': float(M[2]),
+                'Q_x': float(Q[0]),
+                'Q_y': float(Q[1]),
+                'N_xx': float(Nm[0]) * h,
+                'N_yy': float(Nm[1]) * h,
+                'N_xy': float(Nm[2]) * h,
+                'VonMises': 0., 'MaxPrinc': 0., 'MinPrinc': 0., 'MaxShear': 0.,
+            }
+
+    def lumpedMassGlobal(self, area):
+        nn = self.n_nodes
+        h = self.section.thickness
+        rho = self.section.material.density
+        mw = rho * abs(area) * h / float(nn)
+        mr = rho * abs(area) * (h**3 / 12.0) / float(nn)
+        M_local = np.zeros((6 * nn, 6 * nn))
+        for i in range(nn):
+            M_local[6 * i, 6 * i] = mw
+            M_local[6 * i + 1, 6 * i + 1] = mw
+            M_local[6 * i + 2, 6 * i + 2] = mw
+            M_local[6 * i + 3, 6 * i + 3] = mr
+            M_local[6 * i + 4, 6 * i + 4] = mr
+            M_local[6 * i + 5, 6 * i + 5] = mr
+        self.M = self.toGlobalStiffness(M_local)
 
 
-class PLATE6N(Element):
-	'''
-Class for triangular 6-node plate element.
-Subclass of Element.
+
+
+class SHELL3N(FlatShell):
+    '''
+3-node flat shell: CST membrane + linear Mindlin bending.
 '''
-	pass
+    n_nodes = 3
+
+    def __init__(self, number, sect, nodes):
+        super(SHELL3N, self).__init__(number, sect, nodes)
+        self.EFS = [[1, 1, 1, 1, 1, 1], ] * 3
+        self.nodeFreedomSignature()
+        self.type = 'SHELL3N'
+        self.setupLocalFrame()
+
+    def membraneB(self):
+        x1, y1 = self.xy[0]
+        x2, y2 = self.xy[1]
+        x3, y3 = self.xy[2]
+        A2 = (x1 * (y2 - y3) + x2 * (y3 - y1) + x3 * (y1 - y2))
+        A = 0.5 * A2
+        if abs(A) < 1.0e-30:
+            raise ValueError('SHELL3N %s has zero area' % self.number)
+        b = np.array([y2 - y3, y3 - y1, y1 - y2]) / A2
+        c = np.array([x3 - x2, x1 - x3, x2 - x1]) / A2
+        Bm = np.zeros((3, 6))
+        for i in range(3):
+            Bm[0, 2 * i] = b[i]
+            Bm[1, 2 * i + 1] = c[i]
+            Bm[2, 2 * i] = c[i]
+            Bm[2, 2 * i + 1] = b[i]
+        return abs(A), Bm, b, c
+
+    def bendingB(self, b, c):
+        Bb = np.zeros((3, 9))
+        Bs = np.zeros((2, 9))
+        N = (1.0 / 3.0,) * 3
+        for i in range(3):
+            col = 3 * i
+            Bb[0, col + 1] = b[i]
+            Bb[1, col + 2] = c[i]
+            Bb[2, col + 1] = c[i]
+            Bb[2, col + 2] = b[i]
+            Bs[0, col] = b[i]
+            Bs[0, col + 1] = -N[i]
+            Bs[1, col] = c[i]
+            Bs[1, col + 2] = -N[i]
+        return Bb, Bs
+
+    def calcStiffnessMatrix(self):
+        A, Bm, b, c = self.membraneB()
+        Bb, Bs = self.bendingB(b, c)
+        Bm6 = self.expandMembraneB(Bm)
+        Bb6, Bs6 = self.expandBendingB(Bb, Bs)
+        t = self.section.thickness
+        Km = (Bm6.T.dot(self.section.E).dot(Bm6)) * (A * t)
+        Kb = (Bb6.T.dot(self.section.Db).dot(Bb6) + Bs6.T.dot(self.section.Ds).dot(Bs6)) * A
+        K_local = Km + Kb
+        self.addDrilling(K_local, A)
+        self.K = self.toGlobalStiffness(K_local)
+
+    def calcMassMatrix(self):
+        A, _, _, _ = self.membraneB()
+        self.lumpedMassGlobal(A)
+
+    def calcStrain(self, u, calcStrain, calcStress, sol):
+        ul = self.localDisplacements(u)
+        A, Bm, b, c = self.membraneB()
+        Bb, Bs = self.bendingB(b, c)
+        Bm6 = self.expandMembraneB(Bm)
+        Bb6, Bs6 = self.expandBendingB(Bb, Bs)
+        eps = Bm6.dot(ul)
+        kappa = Bb6.dot(ul)
+        gamma = Bs6.dot(ul)
+        if calcStrain:
+            self.solutions[sol]['strain'] = {'nodal': {}}
+        if calcStress:
+            self.solutions[sol]['stress'] = {'nodal': {}}
+        for n in (1, 2, 3):
+            self.storeFieldResults(sol, calcStrain, calcStress, eps, kappa, gamma, 'nodal', n)
 
 
-class PLATE4N(Element):
-	'''
-Class for quadrilateral 4-node plate element.
-Subclass of Element.
+
+
+class SHELL4N(FlatShell):
+    '''
+4-node flat shell: bilinear membrane + Mindlin bending
+with selective reduced shear integration.
 '''
-	pass
+    n_nodes = 4
+
+    def __init__(self, number, sect, nodes, gaussQuad):
+        self.gaussBend = gaussQuad.quad_p2
+        self.gaussShear = gaussQuad.quad_p1
+        self.gaussMem = gaussQuad.quad_p2
+        super(SHELL4N, self).__init__(number, sect, nodes)
+        self.EFS = [[1, 1, 1, 1, 1, 1], ] * 4
+        self.nodeFreedomSignature()
+        self.type = 'SHELL4N'
+        self.setupLocalFrame()
+
+    def shapeDerivs(self, ksi, eta):
+        N = np.array([
+            0.25 * (1.0 - ksi) * (1.0 - eta),
+            0.25 * (1.0 + ksi) * (1.0 - eta),
+            0.25 * (1.0 + ksi) * (1.0 + eta),
+            0.25 * (1.0 - ksi) * (1.0 + eta),
+        ])
+        dNf_dqc = np.array([
+            [-(1.0 - eta) / 4.0, (1.0 - eta) / 4.0, (1.0 + eta) / 4.0, -(1.0 + eta) / 4.0],
+            [-(1.0 - ksi) / 4.0, -(1.0 + ksi) / 4.0, (1.0 + ksi) / 4.0, (1.0 - ksi) / 4.0],
+        ])
+        J = dNf_dqc.dot(self.xy)
+        detJ = J[0, 0] * J[1, 1] - J[0, 1] * J[1, 0]
+        if abs(detJ) < 1.0e-30:
+            raise ValueError('SHELL4N %s singular Jacobian' % self.number)
+        invJ = np.array([[J[1, 1], -J[0, 1]], [-J[1, 0], J[0, 0]]]) / detJ
+        dN = invJ.dot(dNf_dqc)
+        return detJ, N, dN
+
+    def BsBbBm(self, ksi, eta):
+        detJ, N, dN = self.shapeDerivs(ksi, eta)
+        Bm = np.zeros((3, 8))
+        Bb = np.zeros((3, 12))
+        Bs = np.zeros((2, 12))
+        for i in range(4):
+            Bm[0, 2 * i] = dN[0, i]
+            Bm[1, 2 * i + 1] = dN[1, i]
+            Bm[2, 2 * i] = dN[1, i]
+            Bm[2, 2 * i + 1] = dN[0, i]
+            col = 3 * i
+            Bb[0, col + 1] = dN[0, i]
+            Bb[1, col + 2] = dN[1, i]
+            Bb[2, col + 1] = dN[1, i]
+            Bb[2, col + 2] = dN[0, i]
+            Bs[0, col] = dN[0, i]
+            Bs[0, col + 1] = -N[i]
+            Bs[1, col] = dN[1, i]
+            Bs[1, col + 2] = -N[i]
+        return detJ, Bm, Bb, Bs
+
+    def elementArea(self):
+        # sum |detJ| over 2×2
+        A = 0.0
+        for i in range(len(self.gaussMem)):
+            for j in range(len(self.gaussMem)):
+                detJ, _, _ = self.shapeDerivs(self.gaussMem[i][0], self.gaussMem[j][0])
+                A += abs(detJ) * self.gaussMem[i][1] * self.gaussMem[j][1]
+        return A
+
+    def calcStiffnessMatrix(self):
+        K_local = np.zeros((24, 24))
+        t = self.section.thickness
+        for i in range(len(self.gaussMem)):
+            ksi, wi = self.gaussMem[i]
+            for j in range(len(self.gaussMem)):
+                eta, wj = self.gaussMem[j]
+                detJ, Bm, Bb, Bs = self.BsBbBm(ksi, eta)
+                Bm6 = self.expandMembraneB(Bm)
+                K_local += (Bm6.T.dot(self.section.E).dot(Bm6)) * (wi * wj * detJ * t)
+        for i in range(len(self.gaussBend)):
+            ksi, wi = self.gaussBend[i]
+            for j in range(len(self.gaussBend)):
+                eta, wj = self.gaussBend[j]
+                detJ, Bm, Bb, Bs = self.BsBbBm(ksi, eta)
+                Bb6, _ = self.expandBendingB(Bb, Bs)
+                K_local += (Bb6.T.dot(self.section.Db).dot(Bb6)) * (wi * wj * detJ)
+        for i in range(len(self.gaussShear)):
+            ksi, wi = self.gaussShear[i]
+            for j in range(len(self.gaussShear)):
+                eta, wj = self.gaussShear[j]
+                detJ, Bm, Bb, Bs = self.BsBbBm(ksi, eta)
+                _, Bs6 = self.expandBendingB(Bb, Bs)
+                K_local += (Bs6.T.dot(self.section.Ds).dot(Bs6)) * (wi * wj * detJ)
+        self.addDrilling(K_local, self.elementArea())
+        self.K = self.toGlobalStiffness(K_local)
+
+    def calcMassMatrix(self):
+        self.lumpedMassGlobal(self.elementArea())
+
+    def calcStrain(self, u, calcStrain, calcStress, sol):
+        ul = self.localDisplacements(u)
+        if calcStrain:
+            self.solutions[sol]['strain'] = {'int_points': {}, 'nodal': {}}
+        if calcStress:
+            self.solutions[sol]['stress'] = {'int_points': {}, 'nodal': {}}
+        k = 1
+        for i in range(len(self.gaussBend)):
+            for j in range(len(self.gaussBend)):
+                detJ, Bm, Bb, Bs = self.BsBbBm(self.gaussBend[i][0], self.gaussBend[j][0])
+                Bm6 = self.expandMembraneB(Bm)
+                Bb6, Bs6 = self.expandBendingB(Bb, Bs)
+                self.storeFieldResults(sol, calcStrain, calcStress,
+                                       Bm6.dot(ul), Bb6.dot(ul), Bs6.dot(ul),
+                                       'int_points', k)
+                k += 1
+        corners = [[-1., -1.], [1., -1.], [1., 1.], [-1., 1.]]
+        for n, (ksi, eta) in enumerate(corners, 1):
+            detJ, Bm, Bb, Bs = self.BsBbBm(ksi, eta)
+            Bm6 = self.expandMembraneB(Bm)
+            Bb6, Bs6 = self.expandBendingB(Bb, Bs)
+            self.storeFieldResults(sol, calcStrain, calcStress,
+                                   Bm6.dot(ul), Bb6.dot(ul), Bs6.dot(ul),
+                                   'nodal', n)
 
 
-class PLATE8N(Element):
-	'''
-Class for quadrilateral 8-node plate element.
-Subclass of Element.
+
+
+class SHELL6N(FlatShell):
+    '''
+6-node flat shell: quadratic triangle membrane + Mindlin bending.
 '''
-	pass
+    n_nodes = 6
+
+    def __init__(self, number, sect, nodes, gaussQuad):
+        self.gaussPnts = gaussQuad.tri_p3
+        super(SHELL6N, self).__init__(number, sect, nodes)
+        self.EFS = [[1, 1, 1, 1, 1, 1], ] * 6
+        self.nodeFreedomSignature()
+        self.type = 'SHELL6N'
+        self.setupLocalFrame()
+
+    def shapeDerivs(self, z1, z2, z3):
+        x = self.xy[:, 0]
+        y = self.xy[:, 1]
+        dx4 = x[3] - 0.5 * (x[0] + x[1])
+        dx5 = x[4] - 0.5 * (x[1] + x[2])
+        dx6 = x[5] - 0.5 * (x[2] + x[0])
+        dy4 = y[3] - 0.5 * (y[0] + y[1])
+        dy5 = y[4] - 0.5 * (y[1] + y[2])
+        dy6 = y[5] - 0.5 * (y[2] + y[0])
+        Jx21 = x[1] - x[0] + 4.0 * (dx4 * (z1 - z2) + (dx5 - dx6) * z3)
+        Jx32 = x[2] - x[1] + 4.0 * (dx5 * (z2 - z3) + (dx6 - dx4) * z1)
+        Jx13 = x[0] - x[2] + 4.0 * (dx6 * (z3 - z1) + (dx4 - dx5) * z2)
+        Jy12 = y[0] - y[1] + 4.0 * (dy4 * (z2 - z1) + (dy6 - dy5) * z3)
+        Jy23 = y[1] - y[2] + 4.0 * (dy5 * (z3 - z2) + (dy4 - dy6) * z1)
+        Jy31 = y[2] - y[0] + 4.0 * (dy6 * (z1 - z3) + (dy5 - dy4) * z2)
+        detJ = Jx21 * Jy31 - Jy12 * Jx13
+        inv = 1.0 / detJ
+        dNdx = np.array([
+            inv * (4.0 * z1 - 1.0) * Jy23,
+            inv * (4.0 * z2 - 1.0) * Jy31,
+            inv * (4.0 * z3 - 1.0) * Jy12,
+            inv * 4.0 * (z2 * Jy23 + z1 * Jy31),
+            inv * 4.0 * (z3 * Jy31 + z2 * Jy12),
+            inv * 4.0 * (z1 * Jy12 + z3 * Jy23),
+        ])
+        dNdy = np.array([
+            inv * (4.0 * z1 - 1.0) * Jx32,
+            inv * (4.0 * z2 - 1.0) * Jx13,
+            inv * (4.0 * z3 - 1.0) * Jx21,
+            inv * 4.0 * (z2 * Jx32 + z1 * Jx13),
+            inv * 4.0 * (z3 * Jx13 + z2 * Jx21),
+            inv * 4.0 * (z1 * Jx21 + z3 * Jx32),
+        ])
+        N = np.array([
+            z1 * (2.0 * z1 - 1.0),
+            z2 * (2.0 * z2 - 1.0),
+            z3 * (2.0 * z3 - 1.0),
+            4.0 * z1 * z2,
+            4.0 * z2 * z3,
+            4.0 * z3 * z1,
+        ])
+        return detJ, N, dNdx, dNdy
+
+    def BsBbBm(self, z1, z2, z3):
+        detJ, N, dNdx, dNdy = self.shapeDerivs(z1, z2, z3)
+        Bm = np.zeros((3, 12))
+        Bb = np.zeros((3, 18))
+        Bs = np.zeros((2, 18))
+        for i in range(6):
+            Bm[0, 2 * i] = dNdx[i]
+            Bm[1, 2 * i + 1] = dNdy[i]
+            Bm[2, 2 * i] = dNdy[i]
+            Bm[2, 2 * i + 1] = dNdx[i]
+            col = 3 * i
+            Bb[0, col + 1] = dNdx[i]
+            Bb[1, col + 2] = dNdy[i]
+            Bb[2, col + 1] = dNdy[i]
+            Bb[2, col + 2] = dNdx[i]
+            Bs[0, col] = dNdx[i]
+            Bs[0, col + 1] = -N[i]
+            Bs[1, col] = dNdy[i]
+            Bs[1, col + 2] = -N[i]
+        return detJ, Bm, Bb, Bs
+
+    def elementArea(self):
+        x1, y1 = self.xy[0]
+        x2, y2 = self.xy[1]
+        x3, y3 = self.xy[2]
+        return abs(0.5 * (x1 * (y2 - y3) + x2 * (y3 - y1) + x3 * (y1 - y2)))
+
+    def calcStiffnessMatrix(self):
+        K_local = np.zeros((36, 36))
+        t = self.section.thickness
+        w = self.gaussPnts[3]
+        npts = len(self.gaussPnts) - 1
+        for i in range(npts):
+            z1, z2, z3 = self.gaussPnts[i][0], self.gaussPnts[i][1], self.gaussPnts[i][2]
+            detJ, Bm, Bb, Bs = self.BsBbBm(z1, z2, z3)
+            Bm6 = self.expandMembraneB(Bm)
+            Bb6, Bs6 = self.expandBendingB(Bb, Bs)
+            fac = w * detJ * 0.5
+            K_local += (Bm6.T.dot(self.section.E).dot(Bm6)) * (fac * t)
+            K_local += (Bb6.T.dot(self.section.Db).dot(Bb6) + Bs6.T.dot(self.section.Ds).dot(Bs6)) * fac
+        self.addDrilling(K_local, self.elementArea())
+        self.K = self.toGlobalStiffness(K_local)
+
+    def calcMassMatrix(self):
+        self.lumpedMassGlobal(self.elementArea())
+
+    def calcStrain(self, u, calcStrain, calcStress, sol):
+        ul = self.localDisplacements(u)
+        if calcStrain:
+            self.solutions[sol]['strain'] = {'int_points': {}, 'nodal': {}}
+        if calcStress:
+            self.solutions[sol]['stress'] = {'int_points': {}, 'nodal': {}}
+        npts = len(self.gaussPnts) - 1
+        for i in range(npts):
+            z1, z2, z3 = self.gaussPnts[i][0], self.gaussPnts[i][1], self.gaussPnts[i][2]
+            detJ, Bm, Bb, Bs = self.BsBbBm(z1, z2, z3)
+            Bm6 = self.expandMembraneB(Bm)
+            Bb6, Bs6 = self.expandBendingB(Bb, Bs)
+            self.storeFieldResults(sol, calcStrain, calcStress,
+                                   Bm6.dot(ul), Bb6.dot(ul), Bs6.dot(ul),
+                                   'int_points', i + 1)
+        # Corner + mid-side nodes in area coordinates
+        nodal_z = [
+            (1., 0., 0.), (0., 1., 0.), (0., 0., 1.),
+            (0.5, 0.5, 0.), (0., 0.5, 0.5), (0.5, 0., 0.5),
+        ]
+        for n, (z1, z2, z3) in enumerate(nodal_z, 1):
+            detJ, Bm, Bb, Bs = self.BsBbBm(z1, z2, z3)
+            Bm6 = self.expandMembraneB(Bm)
+            Bb6, Bs6 = self.expandBendingB(Bb, Bs)
+            self.storeFieldResults(sol, calcStrain, calcStress,
+                                   Bm6.dot(ul), Bb6.dot(ul), Bs6.dot(ul),
+                                   'nodal', n)
+
+
+
+
+class SHELL8N(FlatShell):
+    '''
+8-node flat shell: serendipity membrane + Mindlin bending
+(3×3 bending/membrane, 2×2 shear).
+'''
+    n_nodes = 8
+
+    def __init__(self, number, sect, nodes, gaussQuad):
+        self.gaussFull = gaussQuad.quad_p3
+        self.gaussShear = gaussQuad.quad_p2
+        super(SHELL8N, self).__init__(number, sect, nodes)
+        self.EFS = [[1, 1, 1, 1, 1, 1], ] * 8
+        self.nodeFreedomSignature()
+        self.type = 'SHELL8N'
+        self.setupLocalFrame()
+
+    def shapeDerivs(self, ksi, eta):
+        # Node order: corners 0..3 CCW, mids 4..7 on edges 01,12,23,30
+        N = np.array([
+            0.25 * (1.0 - ksi) * (1.0 - eta) * (-ksi - eta - 1.0),
+            0.25 * (1.0 + ksi) * (1.0 - eta) * (ksi - eta - 1.0),
+            0.25 * (1.0 + ksi) * (1.0 + eta) * (ksi + eta - 1.0),
+            0.25 * (1.0 - ksi) * (1.0 + eta) * (-ksi + eta - 1.0),
+            0.5 * (1.0 - ksi**2) * (1.0 - eta),
+            0.5 * (1.0 + ksi) * (1.0 - eta**2),
+            0.5 * (1.0 - ksi**2) * (1.0 + eta),
+            0.5 * (1.0 - ksi) * (1.0 - eta**2),
+        ])
+        dNf_dqc = np.array([
+            [
+                0.25 * (2.0 * ksi + eta) * (1.0 - eta),
+                0.25 * (2.0 * ksi - eta) * (1.0 - eta),
+                0.25 * (2.0 * ksi + eta) * (1.0 + eta),
+                0.25 * (2.0 * ksi - eta) * (eta + 1.0),
+                -ksi * (1.0 - eta),
+                0.5 * (1.0 - eta**2),
+                -ksi * (1.0 + eta),
+                -0.5 * (1.0 - eta**2),
+            ],
+            [
+                0.25 * (ksi + 2.0 * eta) * (1.0 - ksi),
+                0.25 * (2.0 * eta - ksi) * (ksi + 1.0),
+                0.25 * (ksi + 2.0 * eta) * (1.0 + ksi),
+                0.25 * (2.0 * eta - ksi) * (1.0 - ksi),
+                -0.5 * (1.0 - ksi**2),
+                -eta * (1.0 + ksi),
+                0.5 * (1.0 - ksi**2),
+                -eta * (1.0 - ksi),
+            ],
+        ])
+        J = dNf_dqc.dot(self.xy)
+        detJ = J[0, 0] * J[1, 1] - J[0, 1] * J[1, 0]
+        if abs(detJ) < 1.0e-30:
+            raise ValueError('SHELL8N %s singular Jacobian' % self.number)
+        invJ = np.array([[J[1, 1], -J[0, 1]], [-J[1, 0], J[0, 0]]]) / detJ
+        dN = invJ.dot(dNf_dqc)
+        return detJ, N, dN
+
+    def BsBbBm(self, ksi, eta):
+        detJ, N, dN = self.shapeDerivs(ksi, eta)
+        Bm = np.zeros((3, 16))
+        Bb = np.zeros((3, 24))
+        Bs = np.zeros((2, 24))
+        for i in range(8):
+            Bm[0, 2 * i] = dN[0, i]
+            Bm[1, 2 * i + 1] = dN[1, i]
+            Bm[2, 2 * i] = dN[1, i]
+            Bm[2, 2 * i + 1] = dN[0, i]
+            col = 3 * i
+            Bb[0, col + 1] = dN[0, i]
+            Bb[1, col + 2] = dN[1, i]
+            Bb[2, col + 1] = dN[1, i]
+            Bb[2, col + 2] = dN[0, i]
+            Bs[0, col] = dN[0, i]
+            Bs[0, col + 1] = -N[i]
+            Bs[1, col] = dN[1, i]
+            Bs[1, col + 2] = -N[i]
+        return detJ, Bm, Bb, Bs
+
+    def elementArea(self):
+        A = 0.0
+        for i in range(len(self.gaussFull)):
+            for j in range(len(self.gaussFull)):
+                detJ, _, _ = self.shapeDerivs(self.gaussFull[i][0], self.gaussFull[j][0])
+                A += abs(detJ) * self.gaussFull[i][1] * self.gaussFull[j][1]
+        return A
+
+    def calcStiffnessMatrix(self):
+        K_local = np.zeros((48, 48))
+        t = self.section.thickness
+        for i in range(len(self.gaussFull)):
+            ksi, wi = self.gaussFull[i]
+            for j in range(len(self.gaussFull)):
+                eta, wj = self.gaussFull[j]
+                detJ, Bm, Bb, Bs = self.BsBbBm(ksi, eta)
+                Bm6 = self.expandMembraneB(Bm)
+                Bb6, _ = self.expandBendingB(Bb, Bs)
+                fac = wi * wj * detJ
+                K_local += (Bm6.T.dot(self.section.E).dot(Bm6)) * (fac * t)
+                K_local += (Bb6.T.dot(self.section.Db).dot(Bb6)) * fac
+        for i in range(len(self.gaussShear)):
+            ksi, wi = self.gaussShear[i]
+            for j in range(len(self.gaussShear)):
+                eta, wj = self.gaussShear[j]
+                detJ, Bm, Bb, Bs = self.BsBbBm(ksi, eta)
+                _, Bs6 = self.expandBendingB(Bb, Bs)
+                K_local += (Bs6.T.dot(self.section.Ds).dot(Bs6)) * (wi * wj * detJ)
+        self.addDrilling(K_local, self.elementArea())
+        self.K = self.toGlobalStiffness(K_local)
+
+    def calcMassMatrix(self):
+        self.lumpedMassGlobal(self.elementArea())
+
+    def calcStrain(self, u, calcStrain, calcStress, sol):
+        ul = self.localDisplacements(u)
+        if calcStrain:
+            self.solutions[sol]['strain'] = {'int_points': {}, 'nodal': {}}
+        if calcStress:
+            self.solutions[sol]['stress'] = {'int_points': {}, 'nodal': {}}
+        k = 1
+        for i in range(len(self.gaussFull)):
+            for j in range(len(self.gaussFull)):
+                detJ, Bm, Bb, Bs = self.BsBbBm(self.gaussFull[i][0], self.gaussFull[j][0])
+                Bm6 = self.expandMembraneB(Bm)
+                Bb6, Bs6 = self.expandBendingB(Bb, Bs)
+                self.storeFieldResults(sol, calcStrain, calcStress,
+                                       Bm6.dot(ul), Bb6.dot(ul), Bs6.dot(ul),
+                                       'int_points', k)
+                k += 1
+        # All eight nodes in natural coordinates (corners + mids)
+        node_xi = [
+            (-1., -1.), (1., -1.), (1., 1.), (-1., 1.),
+            (0., -1.), (1., 0.), (0., 1.), (-1., 0.),
+        ]
+        for n, (ksi, eta) in enumerate(node_xi, 1):
+            detJ, Bm, Bb, Bs = self.BsBbBm(ksi, eta)
+            Bm6 = self.expandMembraneB(Bm)
+            Bb6, Bs6 = self.expandBendingB(Bb, Bs)
+            self.storeFieldResults(sol, calcStrain, calcStress,
+                                   Bm6.dot(ul), Bb6.dot(ul), Bs6.dot(ul),
+                                   'nodal', n)
+
 
 
 
 
 
 class TET4N(Element):
-	'''
+    '''
 Class for tetrahedral 4-node element.
 Has 3 active degrees of freedom per node.
 4 nodes gives 12 degrees of freedom total.
 '''
-	def __init__(self,number,sect,nodes):
-		super(TET4N,self).__init__(number,sect,nodes)
-		self.EFS = [[1,1,1,0,0,0],]*4
-		self.nodeFreedomSignature()
-		self.type = 'TET4N'
+    def __init__(self,number,sect,nodes):
+        super(TET4N,self).__init__(number,sect,nodes)
+        self.EFS = [[1,1,1,0,0,0],]*4
+        self.nodeFreedomSignature()
+        self.type = 'TET4N'
 
 
-	def nodeFreedomSignature(self):
-		'''
-	Update node freedom signature for nodes in element.
-	'''
-		for i in range(len(self.nodes)):
-			if self.nodes[i].NFS[0] == 0:
-				self.nodes[i].NFS[0] = 1
-			if self.nodes[i].NFS[1] == 0:
-				self.nodes[i].NFS[1] = 1
-			if self.nodes[i].NFS[2] == 0:
-				self.nodes[i].NFS[2] = 1
+    def nodeFreedomSignature(self):
+        '''
+    Update node freedom signature for nodes in element.
+    '''
+        for i in range(len(self.nodes)):
+            if self.nodes[i].NFS[0] == 0:
+                self.nodes[i].NFS[0] = 1
+            if self.nodes[i].NFS[1] == 0:
+                self.nodes[i].NFS[1] = 1
+            if self.nodes[i].NFS[2] == 0:
+                self.nodes[i].NFS[2] = 1
 
 
-	def calcStrainDisplacementMatrix(self):
-		'''
-	Calculate the B-matrix given specific
-	node coordinates.
-	'''
-		x12 = self.nodes[0].coord[0][0] - self.nodes[1].coord[0][0]
-		x13 = self.nodes[0].coord[0][0] - self.nodes[2].coord[0][0]
-		x14 = self.nodes[0].coord[0][0] - self.nodes[3].coord[0][0]
-		x23 = self.nodes[1].coord[0][0] - self.nodes[2].coord[0][0]
-		x24 = self.nodes[1].coord[0][0] - self.nodes[3].coord[0][0]
-		x34 = self.nodes[2].coord[0][0] - self.nodes[3].coord[0][0]
-		x21 = -x12
-		x31 = -x13
-		x41 = -x14
-		x32 = -x23
-		x42 = -x24
-		x43 = -x34
-		y12 = self.nodes[0].coord[1][0] - self.nodes[1].coord[1][0]
-		y13 = self.nodes[0].coord[1][0] - self.nodes[2].coord[1][0]
-		y14 = self.nodes[0].coord[1][0] - self.nodes[3].coord[1][0]
-		y23 = self.nodes[1].coord[1][0] - self.nodes[2].coord[1][0]
-		y24 = self.nodes[1].coord[1][0] - self.nodes[3].coord[1][0]
-		y34 = self.nodes[2].coord[1][0] - self.nodes[3].coord[1][0]
-		y21 = -y12
-		y31 = -y13
-		y41 = -y14
-		y32 = -y23
-		y42 = -y24
-		y43 = -y34
-		z12 = self.nodes[0].coord[2][0] - self.nodes[1].coord[2][0]
-		z13 = self.nodes[0].coord[2][0] - self.nodes[2].coord[2][0]
-		z14 = self.nodes[0].coord[2][0] - self.nodes[3].coord[2][0]
-		z23 = self.nodes[1].coord[2][0] - self.nodes[2].coord[2][0]
-		z24 = self.nodes[1].coord[2][0] - self.nodes[3].coord[2][0]
-		z34 = self.nodes[2].coord[2][0] - self.nodes[3].coord[2][0]
-		z21 = -z12
-		z31 = -z13
-		z41 = -z14
-		z32 = -z23
-		z42 = -z24
-		z43 = -z34
-		
-		detJ = x21*(y23*z34-y34*z23) + x32*(y34*z12-y12*z34) + x43*(y12*z23-y23*z12)
-		
-		invdetJ = 1.0/detJ
-		
-		dNf_drc = [[y42*z32-y32*z42, y31*z43-y34*z13, y24*z14-y14*z24, y13*z21-y12*z31],
-				   [x32*z42-x42*z32, x43*z31-x13*z34, x14*z24-x24*z14, x21*z13-x31*z12],
-				   [x42*y32-x32*y42, x31*y43-x34*y13, x24*y14-x14*y24, x13*y21-x12*y31]]
+    def calcStrainDisplacementMatrix(self):
+        '''
+    Calculate the B-matrix given specific
+    node coordinates.
+    '''
+        x12 = self.nodes[0].coord[0][0] - self.nodes[1].coord[0][0]
+        x13 = self.nodes[0].coord[0][0] - self.nodes[2].coord[0][0]
+        x14 = self.nodes[0].coord[0][0] - self.nodes[3].coord[0][0]
+        x23 = self.nodes[1].coord[0][0] - self.nodes[2].coord[0][0]
+        x24 = self.nodes[1].coord[0][0] - self.nodes[3].coord[0][0]
+        x34 = self.nodes[2].coord[0][0] - self.nodes[3].coord[0][0]
+        x21 = -x12
+        x31 = -x13
+        x41 = -x14
+        x32 = -x23
+        x42 = -x24
+        x43 = -x34
+        y12 = self.nodes[0].coord[1][0] - self.nodes[1].coord[1][0]
+        y13 = self.nodes[0].coord[1][0] - self.nodes[2].coord[1][0]
+        y14 = self.nodes[0].coord[1][0] - self.nodes[3].coord[1][0]
+        y23 = self.nodes[1].coord[1][0] - self.nodes[2].coord[1][0]
+        y24 = self.nodes[1].coord[1][0] - self.nodes[3].coord[1][0]
+        y34 = self.nodes[2].coord[1][0] - self.nodes[3].coord[1][0]
+        y21 = -y12
+        y31 = -y13
+        y41 = -y14
+        y32 = -y23
+        y42 = -y24
+        y43 = -y34
+        z12 = self.nodes[0].coord[2][0] - self.nodes[1].coord[2][0]
+        z13 = self.nodes[0].coord[2][0] - self.nodes[2].coord[2][0]
+        z14 = self.nodes[0].coord[2][0] - self.nodes[3].coord[2][0]
+        z23 = self.nodes[1].coord[2][0] - self.nodes[2].coord[2][0]
+        z24 = self.nodes[1].coord[2][0] - self.nodes[3].coord[2][0]
+        z34 = self.nodes[2].coord[2][0] - self.nodes[3].coord[2][0]
+        z21 = -z12
+        z31 = -z13
+        z41 = -z14
+        z32 = -z23
+        z42 = -z24
+        z43 = -z34
+        
+        detJ = x21*(y23*z34-y34*z23) + x32*(y34*z12-y12*z34) + x43*(y12*z23-y23*z12)
+        
+        invdetJ = 1.0/(6.0*detJ)
+        
+        dNf_drc = [[y42*z32-y32*z42, y31*z43-y34*z13, y24*z14-y14*z24, y13*z21-y12*z31],
+                   [x32*z42-x42*z32, x43*z31-x13*z34, x14*z24-x24*z14, x21*z13-x31*z12],
+                   [x42*y32-x32*y42, x31*y43-x34*y13, x24*y14-x14*y24, x13*y21-x12*y31]]
 
-		B = [[],[],[],[],[],[]]
-		for l in range(4):
-			B[0].append(dNf_drc[0][l])
-			B[0].append(0.0)
-			B[0].append(0.0)
-		for m in range(4):
-			B[1].append(0.0)
-			B[1].append(dNf_drc[1][m])
-			B[1].append(0.0)
-		for n in range(4):
-			B[2].append(0.0)
-			B[2].append(0.0)
-			B[2].append(dNf_drc[2][n])
-		for p in range(4):
-			B[3].append(dNf_drc[1][p])
-			B[3].append(dNf_drc[0][p])
-			B[3].append(0.0)
-		for q in range(4):
-			B[4].append(0.0)
-			B[4].append(dNf_drc[2][q])
-			B[4].append(dNf_drc[1][q])
-		for r in range(4):
-			B[5].append(dNf_drc[2][r])
-			B[5].append(0.0)
-			B[5].append(dNf_drc[0][r])
-		B = np.array(B)
-		B = B*invdetJ
+        B = [[],[],[],[],[],[]]
+        for l in range(4):
+            B[0].append(dNf_drc[0][l])
+            B[0].append(0.0)
+            B[0].append(0.0)
+        for m in range(4):
+            B[1].append(0.0)
+            B[1].append(dNf_drc[1][m])
+            B[1].append(0.0)
+        for n in range(4):
+            B[2].append(0.0)
+            B[2].append(0.0)
+            B[2].append(dNf_drc[2][n])
+        for p in range(4):
+            B[3].append(dNf_drc[1][p])
+            B[3].append(dNf_drc[0][p])
+            B[3].append(0.0)
+        for q in range(4):
+            B[4].append(0.0)
+            B[4].append(dNf_drc[2][q])
+            B[4].append(dNf_drc[1][q])
+        for r in range(4):
+            B[5].append(dNf_drc[2][r])
+            B[5].append(0.0)
+            B[5].append(dNf_drc[0][r])
+        B = np.array(B)
 
-		return [detJ,B]
-
-
-	def calcStiffnessMatrix(self):
-		'''
-	Calculate the element stiffness matrix using
-	the strain displacement matrix.
-	'''
-		self.K = np.array([[0.0,]*12,]*12)
-
-		[detJ,B] = self.calcStrainDisplacementMatrix()
-		self.K = ((B.transpose().dot(self.section.E)).dot(B))*(detJ/6.) + self.K
+        return [invdetJ,B]
 
 
-	def calcMassMatrix(self):
-		'''
-	Calculate the element mass matrix using the
-	lumped mass matrix method.
-	'''
-		ab = [self.nodes[1].coord[0][0]-self.nodes[0].coord[0][0],
-			  self.nodes[1].coord[1][0]-self.nodes[0].coord[1][0],
-			  self.nodes[1].coord[2][0]-self.nodes[0].coord[2][0]]
-		ac = [self.nodes[2].coord[0][0]-self.nodes[0].coord[0][0],
-			  self.nodes[2].coord[1][0]-self.nodes[0].coord[1][0],
-			  self.nodes[2].coord[2][0]-self.nodes[0].coord[2][0]]
-		ad = [self.nodes[3].coord[0][0]-self.nodes[0].coord[0][0],
-			  self.nodes[3].coord[1][0]-self.nodes[0].coord[1][0],
-			  self.nodes[3].coord[2][0]-self.nodes[0].coord[2][0]]
-		volume = np.linalg.det(np.array([ab,ac,ad]))/6.0
-		self.M = np.identity(12)*(self.section.material.density*volume*0.25)
+    def calcStiffnessMatrix(self):
+        '''
+    Calculate the element stiffness matrix using
+    the strain displacement matrix.
+    '''
+        self.K = np.array([[0.0,]*12,]*12)
+
+        [invdetJ,B] = self.calcStrainDisplacementMatrix()
+        self.K = ((B.transpose().dot(self.section.E)).dot(B))*invdetJ + self.K
 
 
-	def calcStrain(self,u,calcStrain,calcStress,sol):
-		'''
-	Use the element strain-displacement matrix and 
-	node displacements to find stresses and strains
-	in element at integration points and at nodes.
-	This TET4 element only has one constant 
-	stress/strain for the whole element.
-	'''
-		if calcStrain == True:
-			self.solutions[sol]['strain'] = {'nodal': {}}
-		if calcStress == True:
-			self.solutions[sol]['stress'] = {'nodal': {}}
-
-		[detJ,B] = self.calcStrainDisplacementMatrix()
-
-		if calcStrain:
-			self.solutions[sol]['strain']['nodal'][1] = {'strain_tensor': B.dot(u), 
-									'VonMises': 0., 'MaxPrinc': 0., 'MinPrinc': 0., 'MaxShear': 0.}
-			self.solutions[sol]['strain']['nodal'][2] = self.solutions[sol]['strain']['nodal'][1]
-			self.solutions[sol]['strain']['nodal'][3] = self.solutions[sol]['strain']['nodal'][1]
-			self.solutions[sol]['strain']['nodal'][4] = self.solutions[sol]['strain']['nodal'][1]
-		if calcStress:
-			self.solutions[sol]['stress']['nodal'][1] = {'stress_tensor': self.section.E.dot(B.dot(u)), 
-									'VonMises': 0., 'MaxPrinc': 0., 'MinPrinc': 0., 'MaxShear': 0.}
-			self.solutions[sol]['stress']['nodal'][2] = self.solutions[sol]['stress']['nodal'][1]
-			self.solutions[sol]['stress']['nodal'][3] = self.solutions[sol]['stress']['nodal'][1]
-			self.solutions[sol]['stress']['nodal'][4] = self.solutions[sol]['stress']['nodal'][1]
-
-		if calcStrain == True:
-			e = self.solutions[sol]['strain']['nodal']
-			e[1]['VonMises'] = sqrt(((e[1]['strain_tensor'][0] - e[1]['strain_tensor'][1])**2 + \
-						         (e[1]['strain_tensor'][1] - e[1]['strain_tensor'][2])**2 + \
-								 (e[1]['strain_tensor'][0] - e[1]['strain_tensor'][2])**2 + \
-								 6*(e[1]['strain_tensor'][3]**2 + e[1]['strain_tensor'][4]**2 + \
-								 e[1]['strain_tensor'][5]**2))/2.0)
-			e[1]['Principal'] = np.linalg.eigvalsh( \
-							[[e[1]['strain_tensor'][0], e[1]['strain_tensor'][3], e[1]['strain_tensor'][4]],
-							 [e[1]['strain_tensor'][3], e[1]['strain_tensor'][1], e[1]['strain_tensor'][5]],
-							 [e[1]['strain_tensor'][4], e[1]['strain_tensor'][5], e[1]['strain_tensor'][2]]])
-			e[1]['MaxPrinc'] = max(e[1]['Principal'])
-			e[1]['MinPrinc'] = min(e[1]['Principal'])
-			e[1]['MaxShear'] = (e[1]['MaxPrinc']-e[1]['MinPrinc'])/2.0
-
-		if calcStress == True:
-			s = self.solutions[sol]['stress']['nodal']
-			s[1]['VonMises'] = sqrt(((s[1]['stress_tensor'][0] - s[1]['stress_tensor'][1])**2 + \
-						         (s[1]['stress_tensor'][1] - s[1]['stress_tensor'][2])**2 + \
-								 (s[1]['stress_tensor'][0] - s[1]['stress_tensor'][2])**2 + \
-								 6*(s[1]['stress_tensor'][3]**2 + s[1]['stress_tensor'][4]**2 + \
-								 s[1]['stress_tensor'][5]**2))/2.0)
-			s[1]['Principal'] = np.linalg.eigvalsh( \
-							[[s[1]['stress_tensor'][0], s[1]['stress_tensor'][3], s[1]['stress_tensor'][4]],
-							 [s[1]['stress_tensor'][3], s[1]['stress_tensor'][1], s[1]['stress_tensor'][5]],
-							 [s[1]['stress_tensor'][4], s[1]['stress_tensor'][5], s[1]['stress_tensor'][2]]])
-			s[1]['MaxPrinc'] = max(s[1]['Principal'])
-			s[1]['MinPrinc'] = min(s[1]['Principal'])
-			s[1]['MaxShear'] = (s[1]['MaxPrinc']-s[1]['MinPrinc'])/2.0
+    def calcMassMatrix(self):
+        '''
+    Calculate the element mass matrix using the
+    lumped mass matrix method.
+    '''
+        ab = [self.nodes[1].coord[0][0]-self.nodes[0].coord[0][0],
+              self.nodes[1].coord[1][0]-self.nodes[0].coord[1][0],
+              self.nodes[1].coord[2][0]-self.nodes[0].coord[2][0]]
+        ac = [self.nodes[2].coord[0][0]-self.nodes[0].coord[0][0],
+              self.nodes[2].coord[1][0]-self.nodes[0].coord[1][0],
+              self.nodes[2].coord[2][0]-self.nodes[0].coord[2][0]]
+        ad = [self.nodes[3].coord[0][0]-self.nodes[0].coord[0][0],
+              self.nodes[3].coord[1][0]-self.nodes[0].coord[1][0],
+              self.nodes[3].coord[2][0]-self.nodes[0].coord[2][0]]
+        volume = np.linalg.det(np.array([ab,ac,ad]))/6.0
+        self.M = np.identity(12)*(self.section.material.density*volume*0.25)
 
 
+    def calcStrain(self,u,calcStrain,calcStress,sol):
+        '''
+    Use the element strain-displacement matrix and 
+    node displacements to find stresses and strains
+    in element at integration points and at nodes.
+    This TET4 element only has one constant 
+    stress/strain for the whole element.
+
+    B stores unscaled geometric derivatives; stiffness uses
+    invdetJ = 1/(6*detJ), while strain needs B/detJ.
+    '''
+        if calcStrain == True:
+            self.solutions[sol]['strain'] = {'nodal': {}}
+        if calcStress == True:
+            self.solutions[sol]['stress'] = {'nodal': {}}
+
+        [invdetJ,B] = self.calcStrainDisplacementMatrix()
+        # Strain/stress scale: 1/detJ  (stiffness uses 1/(6*detJ))
+        strain_scale = 6.0 * invdetJ
+
+        if calcStrain:
+            self.solutions[sol]['strain']['nodal'][1] = {'strain_tensor': (B*strain_scale).dot(u), 
+                                    'VonMises': 0., 'MaxPrinc': 0., 'MinPrinc': 0., 'MaxShear': 0.}
+            self.solutions[sol]['strain']['nodal'][2] = self.solutions[sol]['strain']['nodal'][1]
+            self.solutions[sol]['strain']['nodal'][3] = self.solutions[sol]['strain']['nodal'][1]
+            self.solutions[sol]['strain']['nodal'][4] = self.solutions[sol]['strain']['nodal'][1]
+        if calcStress:
+            self.solutions[sol]['stress']['nodal'][1] = {'stress_tensor': self.section.E.dot((B*strain_scale).dot(u)), 
+                                    'VonMises': 0., 'MaxPrinc': 0., 'MinPrinc': 0., 'MaxShear': 0.}
+            self.solutions[sol]['stress']['nodal'][2] = self.solutions[sol]['stress']['nodal'][1]
+            self.solutions[sol]['stress']['nodal'][3] = self.solutions[sol]['stress']['nodal'][1]
+            self.solutions[sol]['stress']['nodal'][4] = self.solutions[sol]['stress']['nodal'][1]
+
+        if calcStrain == True:
+            e = self.solutions[sol]['strain']['nodal']
+            e[1]['VonMises'] = sqrt(((e[1]['strain_tensor'][0] - e[1]['strain_tensor'][1])**2 + \
+                                 (e[1]['strain_tensor'][1] - e[1]['strain_tensor'][2])**2 + \
+                                 (e[1]['strain_tensor'][0] - e[1]['strain_tensor'][2])**2 + \
+                                 6*(e[1]['strain_tensor'][3]**2 + e[1]['strain_tensor'][4]**2 + \
+                                 e[1]['strain_tensor'][5]**2))/2.0)
+            e[1]['Principal'] = np.linalg.eigvalsh( \
+                            [[e[1]['strain_tensor'][0], e[1]['strain_tensor'][3], e[1]['strain_tensor'][4]],
+                             [e[1]['strain_tensor'][3], e[1]['strain_tensor'][1], e[1]['strain_tensor'][5]],
+                             [e[1]['strain_tensor'][4], e[1]['strain_tensor'][5], e[1]['strain_tensor'][2]]])
+            e[1]['MaxPrinc'] = max(e[1]['Principal'])
+            e[1]['MinPrinc'] = min(e[1]['Principal'])
+            e[1]['MaxShear'] = (e[1]['MaxPrinc']-e[1]['MinPrinc'])/2.0
+
+        if calcStress == True:
+            s = self.solutions[sol]['stress']['nodal']
+            s[1]['VonMises'] = sqrt(((s[1]['stress_tensor'][0] - s[1]['stress_tensor'][1])**2 + \
+                                 (s[1]['stress_tensor'][1] - s[1]['stress_tensor'][2])**2 + \
+                                 (s[1]['stress_tensor'][0] - s[1]['stress_tensor'][2])**2 + \
+                                 6*(s[1]['stress_tensor'][3]**2 + s[1]['stress_tensor'][4]**2 + \
+                                 s[1]['stress_tensor'][5]**2))/2.0)
+            s[1]['Principal'] = np.linalg.eigvalsh( \
+                            [[s[1]['stress_tensor'][0], s[1]['stress_tensor'][3], s[1]['stress_tensor'][4]],
+                             [s[1]['stress_tensor'][3], s[1]['stress_tensor'][1], s[1]['stress_tensor'][5]],
+                             [s[1]['stress_tensor'][4], s[1]['stress_tensor'][5], s[1]['stress_tensor'][2]]])
+            s[1]['MaxPrinc'] = max(s[1]['Principal'])
+            s[1]['MinPrinc'] = min(s[1]['Principal'])
+            s[1]['MaxShear'] = (s[1]['MaxPrinc']-s[1]['MinPrinc'])/2.0
 
 
 
 
 
 class TET10N(Element):
-	'''
+    '''
 Class for tetrahedral 10-node 3D element.
 Has 3 active degrees of freedom per node.
 10 nodes gives 30 degrees of freedom total.
 '''
-	def __init__(self,number,sect,nodes,gaussQuad):
-		self.gaussPnts = gaussQuad.tet_p4
-		super(TET10N,self).__init__(number,sect,nodes)
-		self.EFS = [[1,1,1,0,0,0],]*10
-		self.nodeFreedomSignature()
-		self.type = 'TET10N'
+    def __init__(self,number,sect,nodes,gaussQuad):
+        self.gaussPnts = gaussQuad.tet_p4
+        super(TET10N,self).__init__(number,sect,nodes)
+        self.EFS = [[1,1,1,0,0,0],]*10
+        self.nodeFreedomSignature()
+        self.type = 'TET10N'
 
 
-	def nodeFreedomSignature(self):
-		'''
-	Update node freedom signature for nodes in element.
-	'''
-		for i in range(len(self.nodes)):
-			if self.nodes[i].NFS[0] == 0:
-				self.nodes[i].NFS[0] = 1
-			if self.nodes[i].NFS[1] == 0:
-				self.nodes[i].NFS[1] = 1
-			if self.nodes[i].NFS[2] == 0:
-				self.nodes[i].NFS[2] = 1
+    def nodeFreedomSignature(self):
+        '''
+    Update node freedom signature for nodes in element.
+    '''
+        for i in range(len(self.nodes)):
+            if self.nodes[i].NFS[0] == 0:
+                self.nodes[i].NFS[0] = 1
+            if self.nodes[i].NFS[1] == 0:
+                self.nodes[i].NFS[1] = 1
+            if self.nodes[i].NFS[2] == 0:
+                self.nodes[i].NFS[2] = 1
 
 
-	def calcStrainDisplacementMatrix(self,zeta1,zeta2,zeta3,zeta4):
-		'''
-	Calculate the B-matrix given specific
-	shape function coordinates.
-	'''
-		Jx1 = 4.0*(self.nodes[0].coord[0][0]*(zeta1-0.25)+self.nodes[4].coord[0][0]*zeta2+ \
-				self.nodes[6].coord[0][0]*zeta3+self.nodes[7].coord[0][0]*zeta4)
-		Jx2 = 4.0*(self.nodes[4].coord[0][0]*zeta1+self.nodes[1].coord[0][0]*(zeta2-0.25)+ \
-				self.nodes[5].coord[0][0]*zeta3+self.nodes[8].coord[0][0]*zeta4)
-		Jx3 = 4.0*(self.nodes[6].coord[0][0]*zeta1+self.nodes[5].coord[0][0]*zeta2+ \
-				self.nodes[2].coord[0][0]*(zeta3-0.25)+self.nodes[9].coord[0][0]*zeta4)
-		Jx4 = 4.0*(self.nodes[7].coord[0][0]*zeta1+self.nodes[8].coord[0][0]*zeta2+ \
-				self.nodes[9].coord[0][0]*zeta3+self.nodes[3].coord[0][0]*(zeta4-0.25))
-		Jy1 = 4.0*(self.nodes[0].coord[1][0]*(zeta1-0.25)+self.nodes[4].coord[1][0]*zeta2+ \
-				self.nodes[6].coord[1][0]*zeta3+self.nodes[7].coord[1][0]*zeta4)
-		Jy2 = 4.0*(self.nodes[4].coord[1][0]*zeta1+self.nodes[1].coord[1][0]*(zeta2-0.25)+ \
-				self.nodes[5].coord[1][0]*zeta3+self.nodes[8].coord[1][0]*zeta4)
-		Jy3 = 4.0*(self.nodes[6].coord[1][0]*zeta1+self.nodes[5].coord[1][0]*zeta2+ \
-				self.nodes[2].coord[1][0]*(zeta3-0.25)+self.nodes[9].coord[1][0]*zeta4)
-		Jy4 = 4.0*(self.nodes[7].coord[1][0]*zeta1+self.nodes[8].coord[1][0]*zeta2+ \
-				self.nodes[9].coord[1][0]*zeta3+self.nodes[3].coord[1][0]*(zeta4-0.25))
-		Jz1 = 4.0*(self.nodes[0].coord[2][0]*(zeta1-0.25)+self.nodes[4].coord[2][0]*zeta2+ \
-				self.nodes[6].coord[2][0]*zeta3+self.nodes[7].coord[2][0]*zeta4)
-		Jz2 = 4.0*(self.nodes[4].coord[2][0]*zeta1+self.nodes[1].coord[2][0]*(zeta2-0.25)+ \
-				self.nodes[5].coord[2][0]*zeta3+self.nodes[8].coord[2][0]*zeta4)
-		Jz3 = 4.0*(self.nodes[6].coord[2][0]*zeta1+self.nodes[5].coord[2][0]*zeta2+ \
-				self.nodes[2].coord[2][0]*(zeta3-0.25)+self.nodes[9].coord[2][0]*zeta4)
-		Jz4 = 4.0*(self.nodes[7].coord[2][0]*zeta1+self.nodes[8].coord[2][0]*zeta2+ \
-				self.nodes[9].coord[2][0]*zeta3+self.nodes[3].coord[2][0]*(zeta4-0.25))
+    def calcStrainDisplacementMatrix(self,zeta1,zeta2,zeta3,zeta4):
+        '''
+    Calculate the B-matrix given specific
+    shape function coordinates.
+    '''
+        Jx1 = 4.0*(self.nodes[0].coord[0][0]*(zeta1-0.25)+self.nodes[4].coord[0][0]*zeta2+ \
+                self.nodes[6].coord[0][0]*zeta3+self.nodes[7].coord[0][0]*zeta4)
+        Jx2 = 4.0*(self.nodes[4].coord[0][0]*zeta1+self.nodes[1].coord[0][0]*(zeta2-0.25)+ \
+                self.nodes[5].coord[0][0]*zeta3+self.nodes[8].coord[0][0]*zeta4)
+        Jx3 = 4.0*(self.nodes[6].coord[0][0]*zeta1+self.nodes[5].coord[0][0]*zeta2+ \
+                self.nodes[2].coord[0][0]*(zeta3-0.25)+self.nodes[9].coord[0][0]*zeta4)
+        Jx4 = 4.0*(self.nodes[7].coord[0][0]*zeta1+self.nodes[8].coord[0][0]*zeta2+ \
+                self.nodes[9].coord[0][0]*zeta3+self.nodes[3].coord[0][0]*(zeta4-0.25))
+        Jy1 = 4.0*(self.nodes[0].coord[1][0]*(zeta1-0.25)+self.nodes[4].coord[1][0]*zeta2+ \
+                self.nodes[6].coord[1][0]*zeta3+self.nodes[7].coord[1][0]*zeta4)
+        Jy2 = 4.0*(self.nodes[4].coord[1][0]*zeta1+self.nodes[1].coord[1][0]*(zeta2-0.25)+ \
+                self.nodes[5].coord[1][0]*zeta3+self.nodes[8].coord[1][0]*zeta4)
+        Jy3 = 4.0*(self.nodes[6].coord[1][0]*zeta1+self.nodes[5].coord[1][0]*zeta2+ \
+                self.nodes[2].coord[1][0]*(zeta3-0.25)+self.nodes[9].coord[1][0]*zeta4)
+        Jy4 = 4.0*(self.nodes[7].coord[1][0]*zeta1+self.nodes[8].coord[1][0]*zeta2+ \
+                self.nodes[9].coord[1][0]*zeta3+self.nodes[3].coord[1][0]*(zeta4-0.25))
+        Jz1 = 4.0*(self.nodes[0].coord[2][0]*(zeta1-0.25)+self.nodes[4].coord[2][0]*zeta2+ \
+                self.nodes[6].coord[2][0]*zeta3+self.nodes[7].coord[2][0]*zeta4)
+        Jz2 = 4.0*(self.nodes[4].coord[2][0]*zeta1+self.nodes[1].coord[2][0]*(zeta2-0.25)+ \
+                self.nodes[5].coord[2][0]*zeta3+self.nodes[8].coord[2][0]*zeta4)
+        Jz3 = 4.0*(self.nodes[6].coord[2][0]*zeta1+self.nodes[5].coord[2][0]*zeta2+ \
+                self.nodes[2].coord[2][0]*(zeta3-0.25)+self.nodes[9].coord[2][0]*zeta4)
+        Jz4 = 4.0*(self.nodes[7].coord[2][0]*zeta1+self.nodes[8].coord[2][0]*zeta2+ \
+                self.nodes[9].coord[2][0]*zeta3+self.nodes[3].coord[2][0]*(zeta4-0.25))
 
-		Jx12 = Jx1-Jx2
-		Jx21 = -Jx12
-		Jx13 = Jx1-Jx3
-		Jx31 = -Jx13
-		Jx14 = Jx1-Jx4
-		Jx41 = -Jx14
-		Jx23 = Jx2-Jx3
-		Jx32 = -Jx23
-		Jx24 = Jx2-Jx4
-		Jx42 = -Jx24
-		Jx34 = Jx3-Jx4
-		Jx43 = -Jx34
-		Jy12 = Jy1-Jy2
-		Jy21 = -Jy12
-		Jy13 = Jy1-Jy3
-		Jy31 = -Jy13
-		Jy14 = Jy1-Jy4
-		Jy41 = -Jy14
-		Jy23 = Jy2-Jy3
-		Jy32 = -Jy23
-		Jy24 = Jy2-Jy4
-		Jy42 = -Jy24
-		Jy34 = Jy3-Jy4
-		Jy43 = -Jy34
-		Jz12 = Jz1-Jz2
-		Jz21 = -Jz12
-		Jz13 = Jz1-Jz3
-		Jz31 = -Jz13
-		Jz14 = Jz1-Jz4
-		Jz41 = -Jz14
-		Jz23 = Jz2-Jz3
-		Jz32 = -Jz23
-		Jz24 = Jz2-Jz4
-		Jz42 = -Jz24
-		Jz34 = Jz3-Jz4
-		Jz43 = -Jz34
+        Jx12 = Jx1-Jx2
+        Jx21 = -Jx12
+        Jx13 = Jx1-Jx3
+        Jx31 = -Jx13
+        Jx14 = Jx1-Jx4
+        Jx41 = -Jx14
+        Jx23 = Jx2-Jx3
+        Jx32 = -Jx23
+        Jx24 = Jx2-Jx4
+        Jx42 = -Jx24
+        Jx34 = Jx3-Jx4
+        Jx43 = -Jx34
+        Jy12 = Jy1-Jy2
+        Jy21 = -Jy12
+        Jy13 = Jy1-Jy3
+        Jy31 = -Jy13
+        Jy14 = Jy1-Jy4
+        Jy41 = -Jy14
+        Jy23 = Jy2-Jy3
+        Jy32 = -Jy23
+        Jy24 = Jy2-Jy4
+        Jy42 = -Jy24
+        Jy34 = Jy3-Jy4
+        Jy43 = -Jy34
+        Jz12 = Jz1-Jz2
+        Jz21 = -Jz12
+        Jz13 = Jz1-Jz3
+        Jz31 = -Jz13
+        Jz14 = Jz1-Jz4
+        Jz41 = -Jz14
+        Jz23 = Jz2-Jz3
+        Jz32 = -Jz23
+        Jz24 = Jz2-Jz4
+        Jz42 = -Jz24
+        Jz34 = Jz3-Jz4
+        Jz43 = -Jz34
 
-		detJ = Jx21*(Jy23*Jz34-Jy34*Jz23) + Jx32*(Jy34*Jz12-Jy12*Jz34) + Jx43*(Jy12*Jz23-Jy23*Jz12)
+        detJ = Jx21*(Jy23*Jz34-Jy34*Jz23) + Jx32*(Jy34*Jz12-Jy12*Jz34) + Jx43*(Jy12*Jz23-Jy23*Jz12)
 
-		invdetJ = 1.0/detJ
+        invdetJ = 1.0/(6.0*detJ)
 
-		a1 = Jy42*Jz32-Jy32*Jz42
-		a2 = Jy31*Jz43-Jy34*Jz13
-		a3 = Jy24*Jz14-Jy14*Jz24
-		a4 = Jy13*Jz21-Jy12*Jz31
-		b1 = Jx32*Jz42-Jx42*Jz32
-		b2 = Jx43*Jz31-Jx13*Jz34
-		b3 = Jx14*Jz24-Jx24*Jz14
-		b4 = Jx21*Jz13-Jx31*Jz12
-		c1 = Jx42*Jy32-Jx32*Jy42
-		c2 = Jx31*Jy43-Jx34*Jy13
-		c3 = Jx24*Jy14-Jx14*Jy24
-		c4 = Jx13*Jy21-Jx12*Jy31
+        a1 = Jy42*Jz32-Jy32*Jz42
+        a2 = Jy31*Jz43-Jy34*Jz13
+        a3 = Jy24*Jz14-Jy14*Jz24
+        a4 = Jy13*Jz21-Jy12*Jz31
+        b1 = Jx32*Jz42-Jx42*Jz32
+        b2 = Jx43*Jz31-Jx13*Jz34
+        b3 = Jx14*Jz24-Jx24*Jz14
+        b4 = Jx21*Jz13-Jx31*Jz12
+        c1 = Jx42*Jy32-Jx32*Jy42
+        c2 = Jx31*Jy43-Jx34*Jy13
+        c3 = Jx24*Jy14-Jx14*Jy24
+        c4 = Jx13*Jy21-Jx12*Jy31
 
-		dNf_drc = [[(4*zeta1-1)*a1, (4*zeta2-1)*a2, (4*zeta3-1)*a3, (4*zeta4-1)*a4,
-					4*(zeta1*a2+zeta2*a1), 4*(zeta2*a3+zeta3*a2), 4*(zeta3*a1+zeta1*a3),
-					4*(zeta1*a4+zeta4*a1), 4*(zeta2*a4+zeta4*a2), 4*(zeta3*a4+zeta4*a3)],
-				   [(4*zeta1-1)*b1, (4*zeta2-1)*b2, (4*zeta3-1)*b3, (4*zeta4-1)*b4,
-					4*(zeta1*b2+zeta2*b1), 4*(zeta2*b3+zeta3*b2), 4*(zeta3*b1+zeta1*b3),
-					4*(zeta1*b4+zeta4*b1), 4*(zeta2*b4+zeta4*b2), 4*(zeta3*b4+zeta4*b3)],
-				   [(4*zeta1-1)*c1, (4*zeta2-1)*c2, (4*zeta3-1)*c3, (4*zeta4-1)*c4,
-					4*(zeta1*c2+zeta2*c1), 4*(zeta2*c3+zeta3*c2), 4*(zeta3*c1+zeta1*c3),
-					4*(zeta1*c4+zeta4*c1), 4*(zeta2*c4+zeta4*c2), 4*(zeta3*c4+zeta4*c3)]]
+        dNf_drc = [[(4*zeta1-1)*a1, (4*zeta2-1)*a2, (4*zeta3-1)*a3, (4*zeta4-1)*a4,
+                    4*(zeta1*a2+zeta2*a1), 4*(zeta2*a3+zeta3*a2), 4*(zeta3*a1+zeta1*a3),
+                    4*(zeta1*a4+zeta4*a1), 4*(zeta2*a4+zeta4*a2), 4*(zeta3*a4+zeta4*a3)],
+                   [(4*zeta1-1)*b1, (4*zeta2-1)*b2, (4*zeta3-1)*b3, (4*zeta4-1)*b4,
+                    4*(zeta1*b2+zeta2*b1), 4*(zeta2*b3+zeta3*b2), 4*(zeta3*b1+zeta1*b3),
+                    4*(zeta1*b4+zeta4*b1), 4*(zeta2*b4+zeta4*b2), 4*(zeta3*b4+zeta4*b3)],
+                   [(4*zeta1-1)*c1, (4*zeta2-1)*c2, (4*zeta3-1)*c3, (4*zeta4-1)*c4,
+                    4*(zeta1*c2+zeta2*c1), 4*(zeta2*c3+zeta3*c2), 4*(zeta3*c1+zeta1*c3),
+                    4*(zeta1*c4+zeta4*c1), 4*(zeta2*c4+zeta4*c2), 4*(zeta3*c4+zeta4*c3)]]
 
-		B = [[],[],[],[],[],[]]
-		for l in range(10):
-			B[0].append(dNf_drc[0][l])
-			B[0].append(0.0)
-			B[0].append(0.0)
-		for m in range(10):
-			B[1].append(0.0)
-			B[1].append(dNf_drc[1][m])
-			B[1].append(0.0)
-		for n in range(10):
-			B[2].append(0.0)
-			B[2].append(0.0)
-			B[2].append(dNf_drc[2][n])
-		for p in range(10):
-			B[3].append(dNf_drc[1][p])
-			B[3].append(dNf_drc[0][p])
-			B[3].append(0.0)
-		for q in range(10):
-			B[4].append(0.0)
-			B[4].append(dNf_drc[2][q])
-			B[4].append(dNf_drc[1][q])
-		for r in range(10):
-			B[5].append(dNf_drc[2][r])
-			B[5].append(0.0)
-			B[5].append(dNf_drc[0][r])
-		B = np.array(B)
-		B = B*invdetJ
+        B = [[],[],[],[],[],[]]
+        for l in range(10):
+            B[0].append(dNf_drc[0][l])
+            B[0].append(0.0)
+            B[0].append(0.0)
+        for m in range(10):
+            B[1].append(0.0)
+            B[1].append(dNf_drc[1][m])
+            B[1].append(0.0)
+        for n in range(10):
+            B[2].append(0.0)
+            B[2].append(0.0)
+            B[2].append(dNf_drc[2][n])
+        for p in range(10):
+            B[3].append(dNf_drc[1][p])
+            B[3].append(dNf_drc[0][p])
+            B[3].append(0.0)
+        for q in range(10):
+            B[4].append(0.0)
+            B[4].append(dNf_drc[2][q])
+            B[4].append(dNf_drc[1][q])
+        for r in range(10):
+            B[5].append(dNf_drc[2][r])
+            B[5].append(0.0)
+            B[5].append(dNf_drc[0][r])
+        B = np.array(B)
 
-		return [detJ,B]
-
-
-	def calcStiffnessMatrix(self):
-		'''
-	Calculate the element stiffness matrix using
-	isoparametric shape functions and Gauss Quadrature.
-	'''
-		self.K = np.array([[0.0,]*30,]*30)
-		gauss = len(self.gaussPnts)-1
-		zeta1 = 0.0
-		zeta2 = 0.0
-		zeta3 = 0.0
-		zeta4 = 0.0
-		w = self.gaussPnts[4]
-		for i in range(gauss):
-			zeta1 = self.gaussPnts[i][0]
-			zeta2 = self.gaussPnts[i][1]
-			zeta3 = self.gaussPnts[i][2]
-			zeta4 = self.gaussPnts[i][3]
-
-			[detJ,B] = self.calcStrainDisplacementMatrix(zeta1,zeta2,zeta3,zeta4)
-
-			self.K = ((B.transpose().dot(self.section.E)).dot(B))*(w*(detJ/6.)) + self.K
+        return [invdetJ,B]
 
 
-	def calcMassMatrix(self):
-		'''
-	Calculate the element mass matrix using the
-	lumped mass matrix method.
-	'''
-		ab = [self.nodes[1].coord[0][0]-self.nodes[0].coord[0][0],
-			  self.nodes[1].coord[1][0]-self.nodes[0].coord[1][0],
-			  self.nodes[1].coord[2][0]-self.nodes[0].coord[2][0]]
-		ac = [self.nodes[2].coord[0][0]-self.nodes[0].coord[0][0],
-			  self.nodes[2].coord[1][0]-self.nodes[0].coord[1][0],
-			  self.nodes[2].coord[2][0]-self.nodes[0].coord[2][0]]
-		ad = [self.nodes[3].coord[0][0]-self.nodes[0].coord[0][0],
-			  self.nodes[3].coord[1][0]-self.nodes[0].coord[1][0],
-			  self.nodes[3].coord[2][0]-self.nodes[0].coord[2][0]]
-		volume = np.linalg.det(np.array([ab,ac,ad]))/6.0
-		self.M = np.identity(30)*(self.section.material.density*volume*0.1)
+    def calcStiffnessMatrix(self):
+        '''
+    Calculate the element stiffness matrix using
+    isoparametric shape functions and Gauss Quadrature.
+    '''
+        self.K = np.array([[0.0,]*30,]*30)
+        gauss = len(self.gaussPnts)-1
+        zeta1 = 0.0
+        zeta2 = 0.0
+        zeta3 = 0.0
+        zeta4 = 0.0
+        w = self.gaussPnts[4]
+        for i in range(gauss):
+            zeta1 = self.gaussPnts[i][0]
+            zeta2 = self.gaussPnts[i][1]
+            zeta3 = self.gaussPnts[i][2]
+            zeta4 = self.gaussPnts[i][3]
+
+            [invdetJ,B] = self.calcStrainDisplacementMatrix(zeta1,zeta2,zeta3,zeta4)
+
+            self.K = ((B.transpose().dot(self.section.E)).dot(B))*(w*invdetJ) + self.K
 
 
-	def calcStrain(self,u,calcStrain,calcStress,sol):
-		'''
-	Use the element strain-displacement matrix and 
-	node displacements to find stresses and strains
-	in element at integration points and at nodes.
-	'''
-		if calcStrain == True:
-			self.solutions[sol]['strain'] = {'int_points': {}, 'nodal': {}}
-		if calcStress == True:
-			self.solutions[sol]['stress'] = {'int_points': {}, 'nodal': {}}
+    def calcMassMatrix(self):
+        '''
+    Calculate the element mass matrix using the
+    lumped mass matrix method.
+    '''
+        ab = [self.nodes[1].coord[0][0]-self.nodes[0].coord[0][0],
+              self.nodes[1].coord[1][0]-self.nodes[0].coord[1][0],
+              self.nodes[1].coord[2][0]-self.nodes[0].coord[2][0]]
+        ac = [self.nodes[2].coord[0][0]-self.nodes[0].coord[0][0],
+              self.nodes[2].coord[1][0]-self.nodes[0].coord[1][0],
+              self.nodes[2].coord[2][0]-self.nodes[0].coord[2][0]]
+        ad = [self.nodes[3].coord[0][0]-self.nodes[0].coord[0][0],
+              self.nodes[3].coord[1][0]-self.nodes[0].coord[1][0],
+              self.nodes[3].coord[2][0]-self.nodes[0].coord[2][0]]
+        volume = np.linalg.det(np.array([ab,ac,ad]))/6.0
+        self.M = np.identity(30)*(self.section.material.density*volume*0.1)
 
-		gauss = len(self.gaussPnts)-1
-		ngauss = gauss
-		nodal = 10
 
-		zeta1 = 0.0
-		zeta2 = 0.0
-		zeta3 = 0.0
-		zeta4 = 0.0
-		for i in range(gauss):
-			zeta1 = self.gaussPnts[i][0]
-			zeta2 = self.gaussPnts[i][1]
-			zeta3 = self.gaussPnts[i][2]
-			zeta4 = self.gaussPnts[i][3]
+    def calcStrain(self,u,calcStrain,calcStress,sol):
+        '''
+    Use the element strain-displacement matrix and 
+    node displacements to find stresses and strains
+    in element at integration points and at nodes.
 
-			[detJ,B] = self.calcStrainDisplacementMatrix(zeta1,zeta2,zeta3,zeta4)
-			if calcStrain:
-				self.solutions[sol]['strain']['int_points'][i+1] = {'strain_tensor': B.dot(u), 
-											'VonMises': 0., 'MaxPrinc': 0., 'MinPrinc': 0., 'MaxShear': 0.}
-			if calcStress:
-				self.solutions[sol]['stress']['int_points'][i+1] = {'stress_tensor': self.section.E.dot(B.dot(u)), 
-											'VonMises': 0., 'MaxPrinc': 0., 'MinPrinc': 0., 'MaxShear': 0.}
-		
-		zeta = [[1.,0.,0.,0.], [0.,1.,0.,0.], [0.,0.,1.,0.], [0.,0.,0.,1.], [.5,.5,0.,0.],
-				[0.,.5,.5,0.], [.5,0.,.5,0.], [.5,0.,0.,.5], [0.,.5,0.,.5], [0.,0.,.5,.5]]
-		for j in range(nodal):
-			zeta1 = zeta[j][0]
-			zeta2 = zeta[j][1]
-			zeta3 = zeta[j][2]
-			zeta4 = zeta[j][3]
+    B stores unscaled geometric derivatives; stiffness uses
+    invdetJ = 1/(6*detJ), while strain needs B/detJ.
+    '''
+        if calcStrain == True:
+            self.solutions[sol]['strain'] = {'int_points': {}, 'nodal': {}}
+        if calcStress == True:
+            self.solutions[sol]['stress'] = {'int_points': {}, 'nodal': {}}
 
-			[detJ,B] = self.calcStrainDisplacementMatrix(zeta1,zeta2,zeta3,zeta4)
-			if calcStrain:
-				self.solutions[sol]['strain']['nodal'][j+1] = {'strain_tensor': B.dot(u), 
-									'VonMises': 0., 'MaxPrinc': 0., 'MinPrinc': 0., 'MaxShear': 0.}
-			if calcStress:
-				self.solutions[sol]['stress']['nodal'][j+1] = {'stress_tensor': self.section.E.dot(B.dot(u)), 
-									'VonMises': 0., 'MaxPrinc': 0., 'MinPrinc': 0., 'MaxShear': 0.}
+        gauss = len(self.gaussPnts)-1
+        ngauss = gauss
+        nodal = 10
 
-		if calcStrain == True:
-			e = self.solutions[sol]['strain']['int_points']
-			for i in range(ngauss):
-				e[i+1]['VonMises'] = sqrt(((e[i+1]['strain_tensor'][0] - e[i+1]['strain_tensor'][1])**2 + \
-								     (e[i+1]['strain_tensor'][1] - e[i+1]['strain_tensor'][2])**2 + \
-									 (e[i+1]['strain_tensor'][0] - e[i+1]['strain_tensor'][2])**2 + \
-									 6*(e[i+1]['strain_tensor'][3]**2 + e[i+1]['strain_tensor'][4]**2 + \
-									 e[i+1]['strain_tensor'][5]**2))/2.0)
-				e[i+1]['Principal'] = np.linalg.eigvalsh( \
-								[[e[i+1]['strain_tensor'][0], e[i+1]['strain_tensor'][3], e[i+1]['strain_tensor'][4]],
-								 [e[i+1]['strain_tensor'][3], e[i+1]['strain_tensor'][1], e[i+1]['strain_tensor'][5]],
-								 [e[i+1]['strain_tensor'][4], e[i+1]['strain_tensor'][5], e[i+1]['strain_tensor'][2]]])
-				e[i+1]['MaxPrinc'] = max(e[i+1]['Principal'])
-				e[i+1]['MinPrinc'] = min(e[i+1]['Principal'])
-				e[i+1]['MaxShear'] = (e[i+1]['MaxPrinc']-e[i+1]['MinPrinc'])/2.0
+        zeta1 = 0.0
+        zeta2 = 0.0
+        zeta3 = 0.0
+        zeta4 = 0.0
+        for i in range(gauss):
+            zeta1 = self.gaussPnts[i][0]
+            zeta2 = self.gaussPnts[i][1]
+            zeta3 = self.gaussPnts[i][2]
+            zeta4 = self.gaussPnts[i][3]
 
-			e = self.solutions[sol]['strain']['nodal']
-			for i in range(nodal):
-				e[i+1]['VonMises'] = sqrt(((e[i+1]['strain_tensor'][0] - e[i+1]['strain_tensor'][1])**2 + \
-								     (e[i+1]['strain_tensor'][1] - e[i+1]['strain_tensor'][2])**2 + \
-									 (e[i+1]['strain_tensor'][0] - e[i+1]['strain_tensor'][2])**2 + \
-									 6*(e[i+1]['strain_tensor'][3]**2 + e[i+1]['strain_tensor'][4]**2 + \
-									 e[i+1]['strain_tensor'][5]**2))/2.0)
-				e[i+1]['Principal'] = np.linalg.eigvalsh( \
-								[[e[i+1]['strain_tensor'][0], e[i+1]['strain_tensor'][3], e[i+1]['strain_tensor'][4]],
-								 [e[i+1]['strain_tensor'][3], e[i+1]['strain_tensor'][1], e[i+1]['strain_tensor'][5]],
-								 [e[i+1]['strain_tensor'][4], e[i+1]['strain_tensor'][5], e[i+1]['strain_tensor'][2]]])
-				e[i+1]['MaxPrinc'] = max(e[i+1]['Principal'])
-				e[i+1]['MinPrinc'] = min(e[i+1]['Principal'])
-				e[i+1]['MaxShear'] = (e[i+1]['MaxPrinc']-e[i+1]['MinPrinc'])/2.0
+            [invdetJ,B] = self.calcStrainDisplacementMatrix(zeta1,zeta2,zeta3,zeta4)
+            # Strain/stress scale: 1/detJ  (stiffness uses 1/(6*detJ))
+            strain_scale = 6.0 * invdetJ
+            if calcStrain:
+                self.solutions[sol]['strain']['int_points'][i+1] = {'strain_tensor': (B*strain_scale).dot(u), 
+                                            'VonMises': 0., 'MaxPrinc': 0., 'MinPrinc': 0., 'MaxShear': 0.}
+            if calcStress:
+                self.solutions[sol]['stress']['int_points'][i+1] = {'stress_tensor': self.section.E.dot((B*strain_scale).dot(u)), 
+                                            'VonMises': 0., 'MaxPrinc': 0., 'MinPrinc': 0., 'MaxShear': 0.}
+        
+        zeta = [[1.,0.,0.,0.], [0.,1.,0.,0.], [0.,0.,1.,0.], [0.,0.,0.,1.], [.5,.5,0.,0.],
+                [0.,.5,.5,0.], [.5,0.,.5,0.], [.5,0.,0.,.5], [0.,.5,0.,.5], [0.,0.,.5,.5]]
+        for j in range(nodal):
+            zeta1 = zeta[j][0]
+            zeta2 = zeta[j][1]
+            zeta3 = zeta[j][2]
+            zeta4 = zeta[j][3]
 
-		if calcStress == True:
-			s = self.solutions[sol]['stress']['int_points']
-			for i in range(ngauss):
-				s[i+1]['VonMises'] = sqrt(((s[i+1]['stress_tensor'][0] - s[i+1]['stress_tensor'][1])**2 + \
-								     (s[i+1]['stress_tensor'][1] - s[i+1]['stress_tensor'][2])**2 + \
-									 (s[i+1]['stress_tensor'][0] - s[i+1]['stress_tensor'][2])**2 + \
-									 6*(s[i+1]['stress_tensor'][3]**2 + s[i+1]['stress_tensor'][4]**2 + \
-									 s[i+1]['stress_tensor'][5]**2))/2.0)
-				s[i+1]['Principal'] = np.linalg.eigvalsh( \
-								[[s[i+1]['stress_tensor'][0], s[i+1]['stress_tensor'][3], s[i+1]['stress_tensor'][4]],
-								 [s[i+1]['stress_tensor'][3], s[i+1]['stress_tensor'][1], s[i+1]['stress_tensor'][5]],
-								 [s[i+1]['stress_tensor'][4], s[i+1]['stress_tensor'][5], s[i+1]['stress_tensor'][2]]])
-				s[i+1]['MaxPrinc'] = max(s[i+1]['Principal'])
-				s[i+1]['MinPrinc'] = min(s[i+1]['Principal'])
-				s[i+1]['MaxShear'] = (s[i+1]['MaxPrinc']-s[i+1]['MinPrinc'])/2.0
+            [invdetJ,B] = self.calcStrainDisplacementMatrix(zeta1,zeta2,zeta3,zeta4)
+            strain_scale = 6.0 * invdetJ
+            if calcStrain:
+                self.solutions[sol]['strain']['nodal'][j+1] = {'strain_tensor': (B*strain_scale).dot(u), 
+                                    'VonMises': 0., 'MaxPrinc': 0., 'MinPrinc': 0., 'MaxShear': 0.}
+            if calcStress:
+                self.solutions[sol]['stress']['nodal'][j+1] = {'stress_tensor': self.section.E.dot((B*strain_scale).dot(u)), 
+                                    'VonMises': 0., 'MaxPrinc': 0., 'MinPrinc': 0., 'MaxShear': 0.}
 
-			s = self.solutions[sol]['stress']['nodal']
-			for i in range(nodal):
-				s[i+1]['VonMises'] = sqrt(((s[i+1]['stress_tensor'][0] - s[i+1]['stress_tensor'][1])**2 + \
-								     (s[i+1]['stress_tensor'][1] - s[i+1]['stress_tensor'][2])**2 + \
-									 (s[i+1]['stress_tensor'][0] - s[i+1]['stress_tensor'][2])**2 + \
-									 6*(s[i+1]['stress_tensor'][3]**2 + s[i+1]['stress_tensor'][4]**2 + \
-									 s[i+1]['stress_tensor'][5]**2))/2.0)
-				s[i+1]['Principal'] = np.linalg.eigvalsh( \
-								[[s[i+1]['stress_tensor'][0], s[i+1]['stress_tensor'][3], s[i+1]['stress_tensor'][4]],
-								 [s[i+1]['stress_tensor'][3], s[i+1]['stress_tensor'][1], s[i+1]['stress_tensor'][5]],
-								 [s[i+1]['stress_tensor'][4], s[i+1]['stress_tensor'][5], s[i+1]['stress_tensor'][2]]])
-				s[i+1]['MaxPrinc'] = max(s[i+1]['Principal'])
-				s[i+1]['MinPrinc'] = min(s[i+1]['Principal'])
-				s[i+1]['MaxShear'] = (s[i+1]['MaxPrinc']-s[i+1]['MinPrinc'])/2.0
+        if calcStrain == True:
+            e = self.solutions[sol]['strain']['int_points']
+            for i in range(ngauss):
+                e[i+1]['VonMises'] = sqrt(((e[i+1]['strain_tensor'][0] - e[i+1]['strain_tensor'][1])**2 + \
+                                     (e[i+1]['strain_tensor'][1] - e[i+1]['strain_tensor'][2])**2 + \
+                                     (e[i+1]['strain_tensor'][0] - e[i+1]['strain_tensor'][2])**2 + \
+                                     6*(e[i+1]['strain_tensor'][3]**2 + e[i+1]['strain_tensor'][4]**2 + \
+                                     e[i+1]['strain_tensor'][5]**2))/2.0)
+                e[i+1]['Principal'] = np.linalg.eigvalsh( \
+                                [[e[i+1]['strain_tensor'][0], e[i+1]['strain_tensor'][3], e[i+1]['strain_tensor'][4]],
+                                 [e[i+1]['strain_tensor'][3], e[i+1]['strain_tensor'][1], e[i+1]['strain_tensor'][5]],
+                                 [e[i+1]['strain_tensor'][4], e[i+1]['strain_tensor'][5], e[i+1]['strain_tensor'][2]]])
+                e[i+1]['MaxPrinc'] = max(e[i+1]['Principal'])
+                e[i+1]['MinPrinc'] = min(e[i+1]['Principal'])
+                e[i+1]['MaxShear'] = (e[i+1]['MaxPrinc']-e[i+1]['MinPrinc'])/2.0
+
+            e = self.solutions[sol]['strain']['nodal']
+            for i in range(nodal):
+                e[i+1]['VonMises'] = sqrt(((e[i+1]['strain_tensor'][0] - e[i+1]['strain_tensor'][1])**2 + \
+                                     (e[i+1]['strain_tensor'][1] - e[i+1]['strain_tensor'][2])**2 + \
+                                     (e[i+1]['strain_tensor'][0] - e[i+1]['strain_tensor'][2])**2 + \
+                                     6*(e[i+1]['strain_tensor'][3]**2 + e[i+1]['strain_tensor'][4]**2 + \
+                                     e[i+1]['strain_tensor'][5]**2))/2.0)
+                e[i+1]['Principal'] = np.linalg.eigvalsh( \
+                                [[e[i+1]['strain_tensor'][0], e[i+1]['strain_tensor'][3], e[i+1]['strain_tensor'][4]],
+                                 [e[i+1]['strain_tensor'][3], e[i+1]['strain_tensor'][1], e[i+1]['strain_tensor'][5]],
+                                 [e[i+1]['strain_tensor'][4], e[i+1]['strain_tensor'][5], e[i+1]['strain_tensor'][2]]])
+                e[i+1]['MaxPrinc'] = max(e[i+1]['Principal'])
+                e[i+1]['MinPrinc'] = min(e[i+1]['Principal'])
+                e[i+1]['MaxShear'] = (e[i+1]['MaxPrinc']-e[i+1]['MinPrinc'])/2.0
+
+        if calcStress == True:
+            s = self.solutions[sol]['stress']['int_points']
+            for i in range(ngauss):
+                s[i+1]['VonMises'] = sqrt(((s[i+1]['stress_tensor'][0] - s[i+1]['stress_tensor'][1])**2 + \
+                                     (s[i+1]['stress_tensor'][1] - s[i+1]['stress_tensor'][2])**2 + \
+                                     (s[i+1]['stress_tensor'][0] - s[i+1]['stress_tensor'][2])**2 + \
+                                     6*(s[i+1]['stress_tensor'][3]**2 + s[i+1]['stress_tensor'][4]**2 + \
+                                     s[i+1]['stress_tensor'][5]**2))/2.0)
+                s[i+1]['Principal'] = np.linalg.eigvalsh( \
+                                [[s[i+1]['stress_tensor'][0], s[i+1]['stress_tensor'][3], s[i+1]['stress_tensor'][4]],
+                                 [s[i+1]['stress_tensor'][3], s[i+1]['stress_tensor'][1], s[i+1]['stress_tensor'][5]],
+                                 [s[i+1]['stress_tensor'][4], s[i+1]['stress_tensor'][5], s[i+1]['stress_tensor'][2]]])
+                s[i+1]['MaxPrinc'] = max(s[i+1]['Principal'])
+                s[i+1]['MinPrinc'] = min(s[i+1]['Principal'])
+                s[i+1]['MaxShear'] = (s[i+1]['MaxPrinc']-s[i+1]['MinPrinc'])/2.0
+
+            s = self.solutions[sol]['stress']['nodal']
+            for i in range(nodal):
+                s[i+1]['VonMises'] = sqrt(((s[i+1]['stress_tensor'][0] - s[i+1]['stress_tensor'][1])**2 + \
+                                     (s[i+1]['stress_tensor'][1] - s[i+1]['stress_tensor'][2])**2 + \
+                                     (s[i+1]['stress_tensor'][0] - s[i+1]['stress_tensor'][2])**2 + \
+                                     6*(s[i+1]['stress_tensor'][3]**2 + s[i+1]['stress_tensor'][4]**2 + \
+                                     s[i+1]['stress_tensor'][5]**2))/2.0)
+                s[i+1]['Principal'] = np.linalg.eigvalsh( \
+                                [[s[i+1]['stress_tensor'][0], s[i+1]['stress_tensor'][3], s[i+1]['stress_tensor'][4]],
+                                 [s[i+1]['stress_tensor'][3], s[i+1]['stress_tensor'][1], s[i+1]['stress_tensor'][5]],
+                                 [s[i+1]['stress_tensor'][4], s[i+1]['stress_tensor'][5], s[i+1]['stress_tensor'][2]]])
+                s[i+1]['MaxPrinc'] = max(s[i+1]['Principal'])
+                s[i+1]['MinPrinc'] = min(s[i+1]['Principal'])
+                s[i+1]['MaxShear'] = (s[i+1]['MaxPrinc']-s[i+1]['MinPrinc'])/2.0
 
 
 
 
 
 class HEX8N(Element):
-	'''
+    '''
 Class for hex 8-node 3D element.
 Has 3 active degrees of freedom per node.
 8 nodes gives 24 degrees of freedom total.
 '''
-	def __init__(self,number,sect,nodes,gaussQuad,reducedIntegration=False):
-		if reducedIntegration == True:
-			self.reducedIntegration = True
-			self.gaussPnts = gaussQuad.quad_p1
-		else:
-			self.reducedIntegration = False
-			self.gaussPnts = gaussQuad.quad_p2
-		super(HEX8N,self).__init__(number,sect,nodes)
-		self.EFS = [[1,1,1,0,0,0],]*8
-		self.nodeFreedomSignature()
-		self.type = 'HEX8N'
+    def __init__(self,number,sect,nodes,gaussQuad,reducedIntegration=False):
+        if reducedIntegration == True:
+            self.reducedIntegration = True
+            self.gaussPnts = gaussQuad.quad_p1
+        else:
+            self.reducedIntegration = False
+            self.gaussPnts = gaussQuad.quad_p2
+        super(HEX8N,self).__init__(number,sect,nodes)
+        self.EFS = [[1,1,1,0,0,0],]*8
+        self.nodeFreedomSignature()
+        self.type = 'HEX8N'
 
 
-	def nodeFreedomSignature(self):
-		'''
-	Update node freedom signature for nodes in element.
-	'''
-		for i in range(len(self.nodes)):
-			if self.nodes[i].NFS[0] == 0:
-				self.nodes[i].NFS[0] = 1
-			if self.nodes[i].NFS[1] == 0:
-				self.nodes[i].NFS[1] = 1
-			if self.nodes[i].NFS[2] == 0:
-				self.nodes[i].NFS[2] = 1
+    def nodeFreedomSignature(self):
+        '''
+    Update node freedom signature for nodes in element.
+    '''
+        for i in range(len(self.nodes)):
+            if self.nodes[i].NFS[0] == 0:
+                self.nodes[i].NFS[0] = 1
+            if self.nodes[i].NFS[1] == 0:
+                self.nodes[i].NFS[1] = 1
+            if self.nodes[i].NFS[2] == 0:
+                self.nodes[i].NFS[2] = 1
 
 
-	def calcStrainDisplacementMatrix(self,zeta,eta,ksi):
-		'''
-	Calculate the B-matrix given specific
-	shape function coordinates.
-	'''
-		dNf_dqc = np.array([[-(1.-eta)*(1.-zeta)*0.125, -(1.-ksi)*(1.-zeta)*0.125, -(1.-ksi)*(1.-eta)*0.125],
-							[ (1.-eta)*(1.-zeta)*0.125, -(1.+ksi)*(1.-zeta)*0.125, -(1.+ksi)*(1.-eta)*0.125],
-							[ (1.+eta)*(1.-zeta)*0.125,  (1.+ksi)*(1.-zeta)*0.125, -(1.+ksi)*(1.+eta)*0.125],
-							[-(1.+eta)*(1.-zeta)*0.125,  (1.-ksi)*(1.-zeta)*0.125, -(1.-ksi)*(1.+eta)*0.125],
-							[-(1.-eta)*(1.+zeta)*0.125, -(1.-ksi)*(1.+zeta)*0.125,  (1.-ksi)*(1.-eta)*0.125],
-							[ (1.-eta)*(1.+zeta)*0.125, -(1.+ksi)*(1.+zeta)*0.125,  (1.+ksi)*(1.-eta)*0.125],
-							[ (1.+eta)*(1.+zeta)*0.125,  (1.+ksi)*(1.+zeta)*0.125,  (1.+ksi)*(1.+eta)*0.125],
-							[-(1.+eta)*(1.+zeta)*0.125,  (1.-ksi)*(1.+zeta)*0.125,  (1.-ksi)*(1.+eta)*0.125]])
+    def calcStrainDisplacementMatrix(self,zeta,eta,ksi):
+        '''
+    Calculate the B-matrix given specific
+    shape function coordinates.
+    '''
+        dNf_dqc = np.array([[-(1.-eta)*(1.-zeta)*0.125, -(1.-ksi)*(1.-zeta)*0.125, -(1.-ksi)*(1.-eta)*0.125],
+                            [ (1.-eta)*(1.-zeta)*0.125, -(1.+ksi)*(1.-zeta)*0.125, -(1.+ksi)*(1.-eta)*0.125],
+                            [ (1.+eta)*(1.-zeta)*0.125,  (1.+ksi)*(1.-zeta)*0.125, -(1.+ksi)*(1.+eta)*0.125],
+                            [-(1.+eta)*(1.-zeta)*0.125,  (1.-ksi)*(1.-zeta)*0.125, -(1.-ksi)*(1.+eta)*0.125],
+                            [-(1.-eta)*(1.+zeta)*0.125, -(1.-ksi)*(1.+zeta)*0.125,  (1.-ksi)*(1.-eta)*0.125],
+                            [ (1.-eta)*(1.+zeta)*0.125, -(1.+ksi)*(1.+zeta)*0.125,  (1.+ksi)*(1.-eta)*0.125],
+                            [ (1.+eta)*(1.+zeta)*0.125,  (1.+ksi)*(1.+zeta)*0.125,  (1.+ksi)*(1.+eta)*0.125],
+                            [-(1.+eta)*(1.+zeta)*0.125,  (1.-ksi)*(1.+zeta)*0.125,  (1.-ksi)*(1.+eta)*0.125]])
 
-		J = np.zeros((3,3))
-		for i in range(3):
-			for j in range(3):
-				for a in range(8):
-					J[i][j] = J[i][j] + self.nodes[a].coord[i][0]*dNf_dqc[a][j]
+        J = np.zeros((3,3))
+        for i in range(3):
+            for j in range(3):
+                for a in range(8):
+                    J[i][j] = J[i][j] + self.nodes[a].coord[i][0]*dNf_dqc[a][j]
 
-		detJ = J[0][0]*(J[1][1]*J[2][2]-J[2][1]*J[1][2]) + \
-			   J[0][1]*(J[2][1]*J[0][2]-J[0][1]*J[2][2]) + \
-			   J[0][2]*(J[0][1]*J[1][2]-J[0][2]*J[1][1])
-			
-		invdetJ = 1.0/detJ
-		invJ = np.array([[invdetJ*(J[1][1]*J[2][2]-J[2][1]*J[1][2]),
-						  invdetJ*(J[2][1]*J[0][2]-J[0][1]*J[2][2]),
-						  invdetJ*(J[0][1]*J[1][2]-J[0][2]*J[1][1])],
-						 [invdetJ*(J[1][0]*J[2][2]-J[2][0]*J[1][2]),
-						  invdetJ*(J[0][0]*J[2][2]-J[2][0]*J[0][2]),
-						  invdetJ*(J[0][2]*J[1][0]-J[1][2]*J[0][0])],
-						 [invdetJ*(J[1][0]*J[2][1]-J[2][0]*J[1][1]), 
-						  invdetJ*(J[2][0]*J[0][1]-J[2][1]*J[0][0]), 
-						  invdetJ*(J[0][0]*J[1][1]-J[1][0]*J[0][1])]])
+        detJ = J[0][0]*(J[1][1]*J[2][2]-J[2][1]*J[1][2]) + \
+               J[0][1]*(J[2][1]*J[0][2]-J[0][1]*J[2][2]) + \
+               J[0][2]*(J[0][1]*J[1][2]-J[0][2]*J[1][1])
+            
+        invdetJ = 1.0/detJ
+        invJ = np.array([[invdetJ*(J[1][1]*J[2][2]-J[2][1]*J[1][2]),
+                          invdetJ*(J[2][1]*J[0][2]-J[0][1]*J[2][2]),
+                          invdetJ*(J[0][1]*J[1][2]-J[0][2]*J[1][1])],
+                         [invdetJ*(J[1][0]*J[2][2]-J[2][0]*J[1][2]),
+                          invdetJ*(J[0][0]*J[2][2]-J[2][0]*J[0][2]),
+                          invdetJ*(J[0][2]*J[1][0]-J[1][2]*J[0][0])],
+                         [invdetJ*(J[1][0]*J[2][1]-J[2][0]*J[1][1]), 
+                          invdetJ*(J[2][0]*J[0][1]-J[2][1]*J[0][0]), 
+                          invdetJ*(J[0][0]*J[1][1]-J[1][0]*J[0][1])]])
 
-		dNf_drc = np.zeros((8,3))
-		for a in range(8):
-			for i in range(3):
-				for j in range(3):
-					dNf_drc[a][i] = dNf_drc[a][i] + dNf_dqc[a][j]*invJ[j][i]
-		dNf_drc = dNf_drc.T
+        dNf_drc = np.zeros((8,3))
+        for a in range(8):
+            for i in range(3):
+                for j in range(3):
+                    dNf_drc[a][i] = dNf_drc[a][i] + dNf_dqc[a][j]*invJ[j][i]
+        dNf_drc = dNf_drc.T
 
-		B = [[],[],[],[],[],[]]
-		for l in range(8):
-			B[0].append(dNf_drc[0][l])
-			B[0].append(0.0)
-			B[0].append(0.0)
-		for m in range(8):
-			B[1].append(0.0)
-			B[1].append(dNf_drc[1][m])
-			B[1].append(0.0)
-		for n in range(8):
-			B[2].append(0.0)
-			B[2].append(0.0)
-			B[2].append(dNf_drc[2][n])
-		for p in range(8):
-			B[3].append(dNf_drc[1][p])
-			B[3].append(dNf_drc[0][p])
-			B[3].append(0.0)
-		for q in range(8):
-			B[4].append(0.0)
-			B[4].append(dNf_drc[2][q])
-			B[4].append(dNf_drc[1][q])
-		for r in range(8):
-			B[5].append(dNf_drc[2][r])
-			B[5].append(0.0)
-			B[5].append(dNf_drc[0][r])
-		B = np.array(B)
+        B = [[],[],[],[],[],[]]
+        for l in range(8):
+            B[0].append(dNf_drc[0][l])
+            B[0].append(0.0)
+            B[0].append(0.0)
+        for m in range(8):
+            B[1].append(0.0)
+            B[1].append(dNf_drc[1][m])
+            B[1].append(0.0)
+        for n in range(8):
+            B[2].append(0.0)
+            B[2].append(0.0)
+            B[2].append(dNf_drc[2][n])
+        for p in range(8):
+            B[3].append(dNf_drc[1][p])
+            B[3].append(dNf_drc[0][p])
+            B[3].append(0.0)
+        for q in range(8):
+            B[4].append(0.0)
+            B[4].append(dNf_drc[2][q])
+            B[4].append(dNf_drc[1][q])
+        for r in range(8):
+            B[5].append(dNf_drc[2][r])
+            B[5].append(0.0)
+            B[5].append(dNf_drc[0][r])
+        B = np.array(B)
 
-		return [detJ,B]
-
-
-	def calcStiffnessMatrix(self):
-		'''
-	Calculate the element stiffness matrix using
-	isoparametric shape functions and Gauss Quadrature.
-	'''
-		self.K = np.array([[0.0,]*24,]*24)
-		gauss = len(self.gaussPnts)
-
-		ksi = 0.0
-		eta = 0.0
-		zeta = 0.0
-		w_i = 0.0
-		w_j = 0.0
-		w_k = 0.0
-
-		for i in range(gauss):
-			ksi = self.gaussPnts[i][0]
-			w_i = self.gaussPnts[i][1]
-
-			for j in range(gauss):
-				eta = self.gaussPnts[j][0]
-				w_j = self.gaussPnts[j][1]
-
-				for k in range(gauss):
-					zeta = self.gaussPnts[k][0]
-					w_k = self.gaussPnts[k][1]
-
-					[detJ,B] = self.calcStrainDisplacementMatrix(ksi,eta,zeta)
-					self.K = ((B.T.dot(self.section.E)).dot(B))*(w_i*w_j*w_k*detJ) + self.K
-			
-
-	def calcMassMatrix(self):
-		'''
-	Calculate the element mass matrix using the
-	lumped mass matrix method.
-	'''
-		a0 = [0, 0, 0, 0, 2]
-		ab = [1, 5, 5, 2, 6]
-		ac = [2, 2, 7, 3, 7]
-		ad = [5, 7, 4, 7, 5]
-		volume = 0.
-		for i in range(5):
-			ab_v = [self.nodes[ab[i]].coord[0][0]-self.nodes[a0[i]].coord[0][0],
-					self.nodes[ab[i]].coord[1][0]-self.nodes[a0[i]].coord[1][0],
-					self.nodes[ab[i]].coord[2][0]-self.nodes[a0[i]].coord[2][0]]
-			ac_v = [self.nodes[ac[i]].coord[0][0]-self.nodes[a0[i]].coord[0][0],
-					self.nodes[ac[i]].coord[1][0]-self.nodes[a0[i]].coord[1][0],
-					self.nodes[ac[i]].coord[2][0]-self.nodes[a0[i]].coord[2][0]]
-			ad_v = [self.nodes[ad[i]].coord[0][0]-self.nodes[a0[i]].coord[0][0],
-					self.nodes[ad[i]].coord[1][0]-self.nodes[a0[i]].coord[1][0],
-					self.nodes[ad[i]].coord[2][0]-self.nodes[a0[i]].coord[2][0]]
-			volume += np.linalg.det(np.array([ab_v,ac_v,ad_v]))/6.0
-		self.M = np.identity(24)*(self.section.material.density*volume*0.125)
+        return [detJ,B]
 
 
-	def calcStrain(self,u,calcStrain,calcStress,sol):
-		'''
-	Use the element strain-displacement matrix and 
-	node displacements to find stresses and strains
-	in element at integration points and at nodes.
-	'''
-		if calcStrain == True:
-			self.solutions[sol]['strain'] = {'int_points': {}, 'nodal': {}}
-		if calcStress == True:
-			self.solutions[sol]['stress'] = {'int_points': {}, 'nodal': {}}
+    def calcStiffnessMatrix(self):
+        '''
+    Calculate the element stiffness matrix using
+    isoparametric shape functions and Gauss Quadrature.
+    '''
+        self.K = np.array([[0.0,]*24,]*24)
+        gauss = len(self.gaussPnts)
 
-		gauss = len(self.gaussPnts)
-		ngauss = gauss**3
-		nodal = 8
+        ksi = 0.0
+        eta = 0.0
+        zeta = 0.0
+        w_i = 0.0
+        w_j = 0.0
+        w_k = 0.0
 
-		ksi = 0.0
-		eta = 0.0
-		zeta = 0.0
+        for i in range(gauss):
+            ksi = self.gaussPnts[i][0]
+            w_i = self.gaussPnts[i][1]
 
-		h = 1
-		for i in range(gauss):
-			ksi = self.gaussPnts[i][0]
-			for j in range(gauss):
-				eta = self.gaussPnts[j][0]
-				for k in range(gauss):
-					zeta = self.gaussPnts[k][0]
+            for j in range(gauss):
+                eta = self.gaussPnts[j][0]
+                w_j = self.gaussPnts[j][1]
 
-					[detJ,B] = self.calcStrainDisplacementMatrix(zeta,eta,ksi)
-					if calcStrain:
-						self.solutions[sol]['strain']['int_points'][h] = {'strain_tensor': B.dot(u), 
-												'VonMises': 0., 'MaxPrinc': 0., 'MinPrinc': 0., 'MaxShear': 0.}
-					if calcStress:
-						self.solutions[sol]['stress']['int_points'][h] = {'stress_tensor': self.section.E.dot(B.dot(u)), 
-												'VonMises': 0., 'MaxPrinc': 0., 'MinPrinc': 0., 'MaxShear': 0.}
-					h += 1
+                for k in range(gauss):
+                    zeta = self.gaussPnts[k][0]
+                    w_k = self.gaussPnts[k][1]
 
-		ksietazeta = [[-1.,-1.,-1.], [ 1.,-1.,-1.], [ 1., 1.,-1.], [-1., 1.,-1.],
-					  [-1.,-1., 1.], [ 1.,-1., 1.], [ 1., 1., 1.], [-1., 1., 1.]]
-		for j in range(nodal):
-			ksi  = ksietazeta[j][0]
-			eta  = ksietazeta[j][1]
-			zeta = ksietazeta[j][2]
+                    [detJ,B] = self.calcStrainDisplacementMatrix(ksi,eta,zeta)
+                    self.K = ((B.T.dot(self.section.E)).dot(B))*(w_i*w_j*w_k*detJ) + self.K
+            
 
-			[detJ,B] = self.calcStrainDisplacementMatrix(zeta,eta,ksi)
+    def calcMassMatrix(self):
+        '''
+    Calculate the element mass matrix using the
+    lumped mass matrix method.
+    '''
+        a0 = [0, 0, 0, 0, 2]
+        ab = [1, 5, 5, 2, 6]
+        ac = [2, 2, 7, 3, 7]
+        ad = [5, 7, 4, 7, 5]
+        volume = 0.
+        for i in range(5):
+            ab_v = [self.nodes[ab[i]].coord[0][0]-self.nodes[a0[i]].coord[0][0],
+                    self.nodes[ab[i]].coord[1][0]-self.nodes[a0[i]].coord[1][0],
+                    self.nodes[ab[i]].coord[2][0]-self.nodes[a0[i]].coord[2][0]]
+            ac_v = [self.nodes[ac[i]].coord[0][0]-self.nodes[a0[i]].coord[0][0],
+                    self.nodes[ac[i]].coord[1][0]-self.nodes[a0[i]].coord[1][0],
+                    self.nodes[ac[i]].coord[2][0]-self.nodes[a0[i]].coord[2][0]]
+            ad_v = [self.nodes[ad[i]].coord[0][0]-self.nodes[a0[i]].coord[0][0],
+                    self.nodes[ad[i]].coord[1][0]-self.nodes[a0[i]].coord[1][0],
+                    self.nodes[ad[i]].coord[2][0]-self.nodes[a0[i]].coord[2][0]]
+            volume += np.linalg.det(np.array([ab_v,ac_v,ad_v]))/6.0
+        self.M = np.identity(24)*(self.section.material.density*volume*0.125)
 
-			if calcStrain:
-				self.solutions[sol]['strain']['nodal'][j+1] = {'strain_tensor': B.dot(u), 
-									'VonMises': 0., 'MaxPrinc': 0., 'MinPrinc': 0., 'MaxShear': 0.}
-			if calcStress:
-				self.solutions[sol]['stress']['nodal'][j+1] = {'stress_tensor': self.section.E.dot(B.dot(u)), 
-									'VonMises': 0., 'MaxPrinc': 0., 'MinPrinc': 0., 'MaxShear': 0.}
 
-		if calcStrain == True:
-			e = self.solutions[sol]['strain']['int_points']
-			for i in range(ngauss):
-				e[i+1]['VonMises'] = sqrt(((e[i+1]['strain_tensor'][0] - e[i+1]['strain_tensor'][1])**2 + \
-								     (e[i+1]['strain_tensor'][1] - e[i+1]['strain_tensor'][2])**2 + \
-									 (e[i+1]['strain_tensor'][0] - e[i+1]['strain_tensor'][2])**2 + \
-									 6*(e[i+1]['strain_tensor'][3]**2 + e[i+1]['strain_tensor'][4]**2 + \
-									 e[i+1]['strain_tensor'][5]**2))/2.0)
-				e[i+1]['Principal'] = np.linalg.eigvalsh( \
-								[[e[i+1]['strain_tensor'][0], e[i+1]['strain_tensor'][3], e[i+1]['strain_tensor'][4]],
-								 [e[i+1]['strain_tensor'][3], e[i+1]['strain_tensor'][1], e[i+1]['strain_tensor'][5]],
-								 [e[i+1]['strain_tensor'][4], e[i+1]['strain_tensor'][5], e[i+1]['strain_tensor'][2]]])
-				e[i+1]['MaxPrinc'] = max(e[i+1]['Principal'])
-				e[i+1]['MinPrinc'] = min(e[i+1]['Principal'])
-				e[i+1]['MaxShear'] = (e[i+1]['MaxPrinc']-e[i+1]['MinPrinc'])/2.0
+    def calcStrain(self,u,calcStrain,calcStress,sol):
+        '''
+    Use the element strain-displacement matrix and 
+    node displacements to find stresses and strains
+    in element at integration points and at nodes.
+    '''
+        if calcStrain == True:
+            self.solutions[sol]['strain'] = {'int_points': {}, 'nodal': {}}
+        if calcStress == True:
+            self.solutions[sol]['stress'] = {'int_points': {}, 'nodal': {}}
 
-			e = self.solutions[sol]['strain']['nodal']
-			for i in range(nodal):
-				e[i+1]['VonMises'] = sqrt(((e[i+1]['strain_tensor'][0] - e[i+1]['strain_tensor'][1])**2 + \
-								     (e[i+1]['strain_tensor'][1] - e[i+1]['strain_tensor'][2])**2 + \
-									 (e[i+1]['strain_tensor'][0] - e[i+1]['strain_tensor'][2])**2 + \
-									 6*(e[i+1]['strain_tensor'][3]**2 + e[i+1]['strain_tensor'][4]**2 + \
-									 e[i+1]['strain_tensor'][5]**2))/2.0)
-				e[i+1]['Principal'] = np.linalg.eigvalsh( \
-								[[e[i+1]['strain_tensor'][0], e[i+1]['strain_tensor'][3], e[i+1]['strain_tensor'][4]],
-								 [e[i+1]['strain_tensor'][3], e[i+1]['strain_tensor'][1], e[i+1]['strain_tensor'][5]],
-								 [e[i+1]['strain_tensor'][4], e[i+1]['strain_tensor'][5], e[i+1]['strain_tensor'][2]]])
-				e[i+1]['MaxPrinc'] = max(e[i+1]['Principal'])
-				e[i+1]['MinPrinc'] = min(e[i+1]['Principal'])
-				e[i+1]['MaxShear'] = (e[i+1]['MaxPrinc']-e[i+1]['MinPrinc'])/2.0
+        gauss = len(self.gaussPnts)
+        ngauss = gauss**3
+        nodal = 8
 
-		if calcStress == True:
-			s = self.solutions[sol]['stress']['int_points']
-			for i in range(ngauss):
-				s[i+1]['VonMises'] = sqrt(((s[i+1]['stress_tensor'][0] - s[i+1]['stress_tensor'][1])**2 + \
-								     (s[i+1]['stress_tensor'][1] - s[i+1]['stress_tensor'][2])**2 + \
-									 (s[i+1]['stress_tensor'][0] - s[i+1]['stress_tensor'][2])**2 + \
-									 6*(s[i+1]['stress_tensor'][3]**2 + s[i+1]['stress_tensor'][4]**2 + \
-									 s[i+1]['stress_tensor'][5]**2))/2.0)
-				s[i+1]['Principal'] = np.linalg.eigvalsh( \
-								[[s[i+1]['stress_tensor'][0], s[i+1]['stress_tensor'][3], s[i+1]['stress_tensor'][4]],
-								 [s[i+1]['stress_tensor'][3], s[i+1]['stress_tensor'][1], s[i+1]['stress_tensor'][5]],
-								 [s[i+1]['stress_tensor'][4], s[i+1]['stress_tensor'][5], s[i+1]['stress_tensor'][2]]])
-				s[i+1]['MaxPrinc'] = max(s[i+1]['Principal'])
-				s[i+1]['MinPrinc'] = min(s[i+1]['Principal'])
-				s[i+1]['MaxShear'] = (s[i+1]['MaxPrinc']-s[i+1]['MinPrinc'])/2.0
+        ksi = 0.0
+        eta = 0.0
+        zeta = 0.0
 
-			s = self.solutions[sol]['stress']['nodal']
-			for i in range(nodal):
-				s[i+1]['VonMises'] = sqrt(((s[i+1]['stress_tensor'][0] - s[i+1]['stress_tensor'][1])**2 + \
-								     (s[i+1]['stress_tensor'][1] - s[i+1]['stress_tensor'][2])**2 + \
-									 (s[i+1]['stress_tensor'][0] - s[i+1]['stress_tensor'][2])**2 + \
-									 6*(s[i+1]['stress_tensor'][3]**2 + s[i+1]['stress_tensor'][4]**2 + \
-									 s[i+1]['stress_tensor'][5]**2))/2.0)
-				s[i+1]['Principal'] = np.linalg.eigvalsh( \
-								[[s[i+1]['stress_tensor'][0], s[i+1]['stress_tensor'][3], s[i+1]['stress_tensor'][4]],
-								 [s[i+1]['stress_tensor'][3], s[i+1]['stress_tensor'][1], s[i+1]['stress_tensor'][5]],
-								 [s[i+1]['stress_tensor'][4], s[i+1]['stress_tensor'][5], s[i+1]['stress_tensor'][2]]])
-				s[i+1]['MaxPrinc'] = max(s[i+1]['Principal'])
-				s[i+1]['MinPrinc'] = min(s[i+1]['Principal'])
-				s[i+1]['MaxShear'] = (s[i+1]['MaxPrinc']-s[i+1]['MinPrinc'])/2.0
+        h = 1
+        for i in range(gauss):
+            ksi = self.gaussPnts[i][0]
+            for j in range(gauss):
+                eta = self.gaussPnts[j][0]
+                for k in range(gauss):
+                    zeta = self.gaussPnts[k][0]
+
+                    [detJ,B] = self.calcStrainDisplacementMatrix(zeta,eta,ksi)
+                    if calcStrain:
+                        self.solutions[sol]['strain']['int_points'][h] = {'strain_tensor': B.dot(u), 
+                                                'VonMises': 0., 'MaxPrinc': 0., 'MinPrinc': 0., 'MaxShear': 0.}
+                    if calcStress:
+                        self.solutions[sol]['stress']['int_points'][h] = {'stress_tensor': self.section.E.dot(B.dot(u)), 
+                                                'VonMises': 0., 'MaxPrinc': 0., 'MinPrinc': 0., 'MaxShear': 0.}
+                    h += 1
+
+        ksietazeta = [[-1.,-1.,-1.], [ 1.,-1.,-1.], [ 1., 1.,-1.], [-1., 1.,-1.],
+                      [-1.,-1., 1.], [ 1.,-1., 1.], [ 1., 1., 1.], [-1., 1., 1.]]
+        for j in range(nodal):
+            ksi  = ksietazeta[j][0]
+            eta  = ksietazeta[j][1]
+            zeta = ksietazeta[j][2]
+
+            [detJ,B] = self.calcStrainDisplacementMatrix(zeta,eta,ksi)
+
+            if calcStrain:
+                self.solutions[sol]['strain']['nodal'][j+1] = {'strain_tensor': B.dot(u), 
+                                    'VonMises': 0., 'MaxPrinc': 0., 'MinPrinc': 0., 'MaxShear': 0.}
+            if calcStress:
+                self.solutions[sol]['stress']['nodal'][j+1] = {'stress_tensor': self.section.E.dot(B.dot(u)), 
+                                    'VonMises': 0., 'MaxPrinc': 0., 'MinPrinc': 0., 'MaxShear': 0.}
+
+        if calcStrain == True:
+            e = self.solutions[sol]['strain']['int_points']
+            for i in range(ngauss):
+                e[i+1]['VonMises'] = sqrt(((e[i+1]['strain_tensor'][0] - e[i+1]['strain_tensor'][1])**2 + \
+                                     (e[i+1]['strain_tensor'][1] - e[i+1]['strain_tensor'][2])**2 + \
+                                     (e[i+1]['strain_tensor'][0] - e[i+1]['strain_tensor'][2])**2 + \
+                                     6*(e[i+1]['strain_tensor'][3]**2 + e[i+1]['strain_tensor'][4]**2 + \
+                                     e[i+1]['strain_tensor'][5]**2))/2.0)
+                e[i+1]['Principal'] = np.linalg.eigvalsh( \
+                                [[e[i+1]['strain_tensor'][0], e[i+1]['strain_tensor'][3], e[i+1]['strain_tensor'][4]],
+                                 [e[i+1]['strain_tensor'][3], e[i+1]['strain_tensor'][1], e[i+1]['strain_tensor'][5]],
+                                 [e[i+1]['strain_tensor'][4], e[i+1]['strain_tensor'][5], e[i+1]['strain_tensor'][2]]])
+                e[i+1]['MaxPrinc'] = max(e[i+1]['Principal'])
+                e[i+1]['MinPrinc'] = min(e[i+1]['Principal'])
+                e[i+1]['MaxShear'] = (e[i+1]['MaxPrinc']-e[i+1]['MinPrinc'])/2.0
+
+            e = self.solutions[sol]['strain']['nodal']
+            for i in range(nodal):
+                e[i+1]['VonMises'] = sqrt(((e[i+1]['strain_tensor'][0] - e[i+1]['strain_tensor'][1])**2 + \
+                                     (e[i+1]['strain_tensor'][1] - e[i+1]['strain_tensor'][2])**2 + \
+                                     (e[i+1]['strain_tensor'][0] - e[i+1]['strain_tensor'][2])**2 + \
+                                     6*(e[i+1]['strain_tensor'][3]**2 + e[i+1]['strain_tensor'][4]**2 + \
+                                     e[i+1]['strain_tensor'][5]**2))/2.0)
+                e[i+1]['Principal'] = np.linalg.eigvalsh( \
+                                [[e[i+1]['strain_tensor'][0], e[i+1]['strain_tensor'][3], e[i+1]['strain_tensor'][4]],
+                                 [e[i+1]['strain_tensor'][3], e[i+1]['strain_tensor'][1], e[i+1]['strain_tensor'][5]],
+                                 [e[i+1]['strain_tensor'][4], e[i+1]['strain_tensor'][5], e[i+1]['strain_tensor'][2]]])
+                e[i+1]['MaxPrinc'] = max(e[i+1]['Principal'])
+                e[i+1]['MinPrinc'] = min(e[i+1]['Principal'])
+                e[i+1]['MaxShear'] = (e[i+1]['MaxPrinc']-e[i+1]['MinPrinc'])/2.0
+
+        if calcStress == True:
+            s = self.solutions[sol]['stress']['int_points']
+            for i in range(ngauss):
+                s[i+1]['VonMises'] = sqrt(((s[i+1]['stress_tensor'][0] - s[i+1]['stress_tensor'][1])**2 + \
+                                     (s[i+1]['stress_tensor'][1] - s[i+1]['stress_tensor'][2])**2 + \
+                                     (s[i+1]['stress_tensor'][0] - s[i+1]['stress_tensor'][2])**2 + \
+                                     6*(s[i+1]['stress_tensor'][3]**2 + s[i+1]['stress_tensor'][4]**2 + \
+                                     s[i+1]['stress_tensor'][5]**2))/2.0)
+                s[i+1]['Principal'] = np.linalg.eigvalsh( \
+                                [[s[i+1]['stress_tensor'][0], s[i+1]['stress_tensor'][3], s[i+1]['stress_tensor'][4]],
+                                 [s[i+1]['stress_tensor'][3], s[i+1]['stress_tensor'][1], s[i+1]['stress_tensor'][5]],
+                                 [s[i+1]['stress_tensor'][4], s[i+1]['stress_tensor'][5], s[i+1]['stress_tensor'][2]]])
+                s[i+1]['MaxPrinc'] = max(s[i+1]['Principal'])
+                s[i+1]['MinPrinc'] = min(s[i+1]['Principal'])
+                s[i+1]['MaxShear'] = (s[i+1]['MaxPrinc']-s[i+1]['MinPrinc'])/2.0
+
+            s = self.solutions[sol]['stress']['nodal']
+            for i in range(nodal):
+                s[i+1]['VonMises'] = sqrt(((s[i+1]['stress_tensor'][0] - s[i+1]['stress_tensor'][1])**2 + \
+                                     (s[i+1]['stress_tensor'][1] - s[i+1]['stress_tensor'][2])**2 + \
+                                     (s[i+1]['stress_tensor'][0] - s[i+1]['stress_tensor'][2])**2 + \
+                                     6*(s[i+1]['stress_tensor'][3]**2 + s[i+1]['stress_tensor'][4]**2 + \
+                                     s[i+1]['stress_tensor'][5]**2))/2.0)
+                s[i+1]['Principal'] = np.linalg.eigvalsh( \
+                                [[s[i+1]['stress_tensor'][0], s[i+1]['stress_tensor'][3], s[i+1]['stress_tensor'][4]],
+                                 [s[i+1]['stress_tensor'][3], s[i+1]['stress_tensor'][1], s[i+1]['stress_tensor'][5]],
+                                 [s[i+1]['stress_tensor'][4], s[i+1]['stress_tensor'][5], s[i+1]['stress_tensor'][2]]])
+                s[i+1]['MaxPrinc'] = max(s[i+1]['Principal'])
+                s[i+1]['MinPrinc'] = min(s[i+1]['Principal'])
+                s[i+1]['MaxShear'] = (s[i+1]['MaxPrinc']-s[i+1]['MinPrinc'])/2.0
 
 
 
 
 
 class HEX20N(Element):
-	'''
+    '''
 Class for hex 20-node 3D element.
 Has 3 active degrees of freedom per node.
 20 nodes gives 60 degrees of freedom total.
 '''
-	def __init__(self,number,sect,nodes,gaussQuad):
-		self.gaussPnts = gaussQuad.quad_p3
-		super(HEX20N,self).__init__(number,sect,nodes)
-		self.EFS = [[1,1,1,0,0,0],]*20
-		self.nodeFreedomSignature()
-		self.type = 'HEX20N'
+    def __init__(self,number,sect,nodes,gaussQuad):
+        self.gaussPnts = gaussQuad.quad_p3
+        super(HEX20N,self).__init__(number,sect,nodes)
+        self.EFS = [[1,1,1,0,0,0],]*20
+        self.nodeFreedomSignature()
+        self.type = 'HEX20N'
 
 
-	def nodeFreedomSignature(self):
-		'''
-	Update node freedom signature for nodes in element.
-	'''
-		for i in range(len(self.nodes)):
-			if self.nodes[i].NFS[0] == 0:
-				self.nodes[i].NFS[0] = 1
-			if self.nodes[i].NFS[1] == 0:
-				self.nodes[i].NFS[1] = 1
-			if self.nodes[i].NFS[2] == 0:
-				self.nodes[i].NFS[2] = 1
+    def nodeFreedomSignature(self):
+        '''
+    Update node freedom signature for nodes in element.
+    '''
+        for i in range(len(self.nodes)):
+            if self.nodes[i].NFS[0] == 0:
+                self.nodes[i].NFS[0] = 1
+            if self.nodes[i].NFS[1] == 0:
+                self.nodes[i].NFS[1] = 1
+            if self.nodes[i].NFS[2] == 0:
+                self.nodes[i].NFS[2] = 1
 
 
-	def calcStrainDisplacementMatrix(self,zeta,eta,ksi):
-		'''
-	Calculate the B-matrix given specific
-	shape function coordinates.
-	'''
-		dNf_dqc = np.array([[( (eta-1)*(zeta-1)*( 2*ksi+eta+zeta+1))*0.125,
-							 (-(eta-1)*(zeta-1)*(-2*ksi+eta+zeta+1))*0.125,
-							 (-(eta+1)*(zeta-1)*( 2*ksi+eta-zeta-1))*0.125,
-							 ( (eta+1)*(zeta-1)*(-2*ksi+eta-zeta-1))*0.125,
-							 (-(eta-1)*(zeta+1)*( 2*ksi+eta-zeta+1))*0.125,
-							 ( (eta-1)*(zeta+1)*(-2*ksi+eta-zeta+1))*0.125,
-							 ( (eta+1)*(zeta+1)*( 2*ksi+eta+zeta-1))*0.125,
-							 (-(eta+1)*(zeta+1)*(-2*ksi+eta+zeta-1))*0.125,
-							 (-2*ksi*(eta-1)*(zeta-1))*0.25,
-							 ( ((eta**2)-1)*(zeta-1))*0.25,
-							 ( 2*ksi*(eta+1)*(zeta-1))*0.25,
-							 (-((eta**2)-1)*(zeta-1))*0.25,
-							 (-((zeta**2)-1)*(eta-1))*0.25,
-							 ( ((zeta**2)-1)*(eta-1))*0.25,
-							 (-((zeta**2)-1)*(eta+1))*0.25,
-							 ( ((zeta**2)-1)*(eta+1))*0.25,
-							 ( 2*ksi*(eta-1)*(zeta+1))*0.25,
-							 (-((eta**2)-1)*(zeta+1))*0.25,
-							 (-2*ksi*(eta+1)*(zeta+1))*0.25,
-							 ( ((eta**2)-1)*(zeta+1))*0.25],
-							[( (ksi-1)*(zeta-1)*( ksi+2*eta+zeta+1))*0.125,
-							 ( (ksi+1)*(zeta-1)*( ksi-2*eta-zeta-1))*0.125,
-							 (-(ksi+1)*(zeta-1)*( ksi+2*eta-zeta-1))*0.125,
-							 (-(ksi-1)*(zeta-1)*( ksi-2*eta+zeta+1))*0.125,
-							 (-(ksi-1)*(zeta+1)*( ksi+2*eta-zeta+1))*0.125,
-							 (-(ksi+1)*(zeta+1)*( ksi-2*eta+zeta-1))*0.125,
-							 ( (ksi+1)*(zeta+1)*( ksi+2*eta+zeta-1))*0.125,
-							 ( (ksi-1)*(zeta+1)*( ksi-2*eta-zeta+1))*0.125,
-							 (-((ksi**2)-1)*(zeta-1))*0.25,
-							 ( 2*eta*(ksi+1)*(zeta-1))*0.25,
-							 ( ((ksi**2)-1)*(zeta-1))*0.25,
-							 (-2*eta*(ksi-1)*(zeta-1))*0.25,
-							 (-((zeta**2)-1)*(ksi-1))*0.25,
-							 ( ((zeta**2)-1)*(ksi+1))*0.25,
-							 (-((zeta**2)-1)*(ksi+1))*0.25,
-							 ( ((zeta**2)-1)*(ksi-1))*0.25,
-							 ( ((ksi**2)-1)*(zeta+1))*0.25,
-							 (-2*eta*(ksi+1)*(zeta+1))*0.25,
-							 (-((ksi**2)-1)*(zeta+1))*0.25,
-							 ( 2*eta*(ksi-1)*(zeta+1))*0.25],
-							[( (ksi-1)*(eta-1)*( ksi+eta+2*zeta+1))*0.125,
-							 ( (ksi+1)*(eta-1)*( ksi-eta-2*zeta-1))*0.125,
-							 (-(ksi+1)*(eta+1)*( ksi+eta-2*zeta-1))*0.125,
-							 (-(ksi-1)*(eta+1)*( ksi-eta+2*zeta+1))*0.125,
-							 (-(ksi-1)*(eta-1)*( ksi+eta-2*zeta+1))*0.125,
-							 (-(ksi+1)*(eta-1)*( ksi-eta+2*zeta-1))*0.125,
-							 ( (ksi+1)*(eta+1)*( ksi+eta+2*zeta-1))*0.125,
-							 ( (ksi-1)*(eta+1)*( ksi-eta-2*zeta+1))*0.125,
-							 (-((ksi**2)-1)*(eta-1))*0.25,
-							 ( ((eta**2)-1)*(ksi+1))*0.25,
-							 ( ((ksi**2)-1)*(eta+1))*0.25,
-							 (-((eta**2)-1)*(ksi-1))*0.25,
-							 (-2*zeta*(ksi-1)*(eta-1))*0.25,
-							 ( 2*zeta*(ksi+1)*(eta-1))*0.25,
-							 (-2*zeta*(ksi+1)*(eta+1))*0.25,
-							 ( 2*zeta*(ksi-1)*(eta+1))*0.25,
-							 ( ((ksi**2)-1)*(eta-1))*0.25,
-							 (-((eta**2)-1)*(ksi+1))*0.25,
-							 (-((ksi**2)-1)*(eta+1))*0.25,
-							 ( ((eta**2)-1)*(ksi-1))*0.25]])
-		dNf_dqc = dNf_dqc.T
-		
-		J = np.zeros((3,3))
-		for i in range(3):
-			for j in range(3):
-				for a in range(20):
-					J[i][j] = J[i][j] + self.nodes[a].coord[i][0]*dNf_dqc[a][j]
+    def calcStrainDisplacementMatrix(self,zeta,eta,ksi):
+        '''
+    Calculate the B-matrix given specific
+    shape function coordinates.
+    '''
+        dNf_dqc = np.array([[( (eta-1)*(zeta-1)*( 2*ksi+eta+zeta+1))*0.125,
+                             (-(eta-1)*(zeta-1)*(-2*ksi+eta+zeta+1))*0.125,
+                             (-(eta+1)*(zeta-1)*( 2*ksi+eta-zeta-1))*0.125,
+                             ( (eta+1)*(zeta-1)*(-2*ksi+eta-zeta-1))*0.125,
+                             (-(eta-1)*(zeta+1)*( 2*ksi+eta-zeta+1))*0.125,
+                             ( (eta-1)*(zeta+1)*(-2*ksi+eta-zeta+1))*0.125,
+                             ( (eta+1)*(zeta+1)*( 2*ksi+eta+zeta-1))*0.125,
+                             (-(eta+1)*(zeta+1)*(-2*ksi+eta+zeta-1))*0.125,
+                             (-2*ksi*(eta-1)*(zeta-1))*0.25,
+                             ( ((eta**2)-1)*(zeta-1))*0.25,
+                             ( 2*ksi*(eta+1)*(zeta-1))*0.25,
+                             (-((eta**2)-1)*(zeta-1))*0.25,
+                             (-((zeta**2)-1)*(eta-1))*0.25,
+                             ( ((zeta**2)-1)*(eta-1))*0.25,
+                             (-((zeta**2)-1)*(eta+1))*0.25,
+                             ( ((zeta**2)-1)*(eta+1))*0.25,
+                             ( 2*ksi*(eta-1)*(zeta+1))*0.25,
+                             (-((eta**2)-1)*(zeta+1))*0.25,
+                             (-2*ksi*(eta+1)*(zeta+1))*0.25,
+                             ( ((eta**2)-1)*(zeta+1))*0.25],
+                            [( (ksi-1)*(zeta-1)*( ksi+2*eta+zeta+1))*0.125,
+                             ( (ksi+1)*(zeta-1)*( ksi-2*eta-zeta-1))*0.125,
+                             (-(ksi+1)*(zeta-1)*( ksi+2*eta-zeta-1))*0.125,
+                             (-(ksi-1)*(zeta-1)*( ksi-2*eta+zeta+1))*0.125,
+                             (-(ksi-1)*(zeta+1)*( ksi+2*eta-zeta+1))*0.125,
+                             (-(ksi+1)*(zeta+1)*( ksi-2*eta+zeta-1))*0.125,
+                             ( (ksi+1)*(zeta+1)*( ksi+2*eta+zeta-1))*0.125,
+                             ( (ksi-1)*(zeta+1)*( ksi-2*eta-zeta+1))*0.125,
+                             (-((ksi**2)-1)*(zeta-1))*0.25,
+                             ( 2*eta*(ksi+1)*(zeta-1))*0.25,
+                             ( ((ksi**2)-1)*(zeta-1))*0.25,
+                             (-2*eta*(ksi-1)*(zeta-1))*0.25,
+                             (-((zeta**2)-1)*(ksi-1))*0.25,
+                             ( ((zeta**2)-1)*(ksi+1))*0.25,
+                             (-((zeta**2)-1)*(ksi+1))*0.25,
+                             ( ((zeta**2)-1)*(ksi-1))*0.25,
+                             ( ((ksi**2)-1)*(zeta+1))*0.25,
+                             (-2*eta*(ksi+1)*(zeta+1))*0.25,
+                             (-((ksi**2)-1)*(zeta+1))*0.25,
+                             ( 2*eta*(ksi-1)*(zeta+1))*0.25],
+                            [( (ksi-1)*(eta-1)*( ksi+eta+2*zeta+1))*0.125,
+                             ( (ksi+1)*(eta-1)*( ksi-eta-2*zeta-1))*0.125,
+                             (-(ksi+1)*(eta+1)*( ksi+eta-2*zeta-1))*0.125,
+                             (-(ksi-1)*(eta+1)*( ksi-eta+2*zeta+1))*0.125,
+                             (-(ksi-1)*(eta-1)*( ksi+eta-2*zeta+1))*0.125,
+                             (-(ksi+1)*(eta-1)*( ksi-eta+2*zeta-1))*0.125,
+                             ( (ksi+1)*(eta+1)*( ksi+eta+2*zeta-1))*0.125,
+                             ( (ksi-1)*(eta+1)*( ksi-eta-2*zeta+1))*0.125,
+                             (-((ksi**2)-1)*(eta-1))*0.25,
+                             ( ((eta**2)-1)*(ksi+1))*0.25,
+                             ( ((ksi**2)-1)*(eta+1))*0.25,
+                             (-((eta**2)-1)*(ksi-1))*0.25,
+                             (-2*zeta*(ksi-1)*(eta-1))*0.25,
+                             ( 2*zeta*(ksi+1)*(eta-1))*0.25,
+                             (-2*zeta*(ksi+1)*(eta+1))*0.25,
+                             ( 2*zeta*(ksi-1)*(eta+1))*0.25,
+                             ( ((ksi**2)-1)*(eta-1))*0.25,
+                             (-((eta**2)-1)*(ksi+1))*0.25,
+                             (-((ksi**2)-1)*(eta+1))*0.25,
+                             ( ((eta**2)-1)*(ksi-1))*0.25]])
+        dNf_dqc = dNf_dqc.T
+        
+        J = np.zeros((3,3))
+        for i in range(3):
+            for j in range(3):
+                for a in range(20):
+                    J[i][j] = J[i][j] + self.nodes[a].coord[i][0]*dNf_dqc[a][j]
 
-		detJ = J[0][0]*(J[1][1]*J[2][2]-J[2][1]*J[1][2]) + \
-			   J[0][1]*(J[2][1]*J[0][2]-J[0][1]*J[2][2]) + \
-			   J[0][2]*(J[0][1]*J[1][2]-J[0][2]*J[1][1])
+        detJ = J[0][0]*(J[1][1]*J[2][2]-J[2][1]*J[1][2]) + \
+               J[0][1]*(J[2][1]*J[0][2]-J[0][1]*J[2][2]) + \
+               J[0][2]*(J[0][1]*J[1][2]-J[0][2]*J[1][1])
 
-		invdetJ = 1.0/detJ
-		invJ = np.array([[invdetJ*(J[1][1]*J[2][2]-J[2][1]*J[1][2]), 
-						  invdetJ*(J[1][0]*J[2][2]-J[2][0]*J[1][2]), 
-						  invdetJ*(J[1][0]*J[2][1]-J[2][0]*J[1][1])],
-						 [invdetJ*(J[2][1]*J[0][2]-J[0][1]*J[2][2]), 
-						  invdetJ*(J[0][0]*J[2][2]-J[2][0]*J[0][2]),
-						  invdetJ*(J[2][0]*J[0][1]-J[2][1]*J[0][0])],
-						 [invdetJ*(J[0][1]*J[1][2]-J[0][2]*J[1][1]), 
-						  invdetJ*(J[0][2]*J[1][0]-J[1][2]*J[0][0]),
-						  invdetJ*(J[0][0]*J[1][1]-J[1][0]*J[0][1])]])
+        invdetJ = 1.0/detJ
+        invJ = np.array([[invdetJ*(J[1][1]*J[2][2]-J[2][1]*J[1][2]), 
+                          invdetJ*(J[1][0]*J[2][2]-J[2][0]*J[1][2]), 
+                          invdetJ*(J[1][0]*J[2][1]-J[2][0]*J[1][1])],
+                         [invdetJ*(J[2][1]*J[0][2]-J[0][1]*J[2][2]), 
+                          invdetJ*(J[0][0]*J[2][2]-J[2][0]*J[0][2]),
+                          invdetJ*(J[2][0]*J[0][1]-J[2][1]*J[0][0])],
+                         [invdetJ*(J[0][1]*J[1][2]-J[0][2]*J[1][1]), 
+                          invdetJ*(J[0][2]*J[1][0]-J[1][2]*J[0][0]),
+                          invdetJ*(J[0][0]*J[1][1]-J[1][0]*J[0][1])]])
 
-		dNf_drc = invJ.dot(dNf_dqc.T)
+        dNf_drc = invJ.dot(dNf_dqc.T)
 
-		B = [[],[],[],[],[],[]]
-		for l in range(20):
-			B[0].append(dNf_drc[0][l])
-			B[0].append(0.0)
-			B[0].append(0.0)
-		for m in range(20):
-			B[1].append(0.0)
-			B[1].append(dNf_drc[1][m])
-			B[1].append(0.0)
-		for n in range(20):
-			B[2].append(0.0)
-			B[2].append(0.0)
-			B[2].append(dNf_drc[2][n])
-		for p in range(20):
-			B[3].append(dNf_drc[1][p])
-			B[3].append(dNf_drc[0][p])
-			B[3].append(0.0)
-		for q in range(20):
-			B[4].append(0.0)
-			B[4].append(dNf_drc[2][q])
-			B[4].append(dNf_drc[1][q])
-		for r in range(20):
-			B[5].append(dNf_drc[2][r])
-			B[5].append(0.0)
-			B[5].append(dNf_drc[0][r])
-		B = np.array(B)
+        B = [[],[],[],[],[],[]]
+        for l in range(20):
+            B[0].append(dNf_drc[0][l])
+            B[0].append(0.0)
+            B[0].append(0.0)
+        for m in range(20):
+            B[1].append(0.0)
+            B[1].append(dNf_drc[1][m])
+            B[1].append(0.0)
+        for n in range(20):
+            B[2].append(0.0)
+            B[2].append(0.0)
+            B[2].append(dNf_drc[2][n])
+        for p in range(20):
+            B[3].append(dNf_drc[1][p])
+            B[3].append(dNf_drc[0][p])
+            B[3].append(0.0)
+        for q in range(20):
+            B[4].append(0.0)
+            B[4].append(dNf_drc[2][q])
+            B[4].append(dNf_drc[1][q])
+        for r in range(20):
+            B[5].append(dNf_drc[2][r])
+            B[5].append(0.0)
+            B[5].append(dNf_drc[0][r])
+        B = np.array(B)
 
-		return [detJ,B]
-
-
-	def calcStiffnessMatrix(self):
-		'''
-	Calculate the element stiffness matrix using
-	isoparametric shape functions and Gauss Quadrature.
-	'''
-		self.K = np.array([[0.0,]*60,]*60)
-		gauss = len(self.gaussPnts)
-
-		ksi = 0.0
-		eta = 0.0
-		zeta = 0.0
-		w_i = 0.0
-		w_j = 0.0
-		w_k = 0.0
-
-		for i in range(gauss):
-			ksi = self.gaussPnts[i][0]
-			w_i = self.gaussPnts[i][1]
-
-			for j in range(gauss):
-				eta = self.gaussPnts[j][0]
-				w_j = self.gaussPnts[j][1]
-
-				for k in range(gauss):
-					zeta = self.gaussPnts[k][0]
-					w_k = self.gaussPnts[k][1]
-
-					[detJ,B] = self.calcStrainDisplacementMatrix(ksi,eta,zeta)
-					self.K = ((B.transpose().dot(self.section.E)).dot(B))*(w_i*w_j*w_k*detJ) + self.K
+        return [detJ,B]
 
 
-	def calcMassMatrix(self):
-		'''
-	Calculate the element mass matrix using the
-	lumped mass matrix method.
-	'''
-		a0 = [0, 0, 0, 0, 2]
-		ab = [1, 5, 5, 2, 6]
-		ac = [2, 2, 7, 3, 7]
-		ad = [5, 7, 4, 7, 5]
-		volume = 0.
-		for i in range(5):
-			ab_v = [self.nodes[ab[i]].coord[0][0]-self.nodes[a0[i]].coord[0][0],
-					self.nodes[ab[i]].coord[1][0]-self.nodes[a0[i]].coord[1][0],
-					self.nodes[ab[i]].coord[2][0]-self.nodes[a0[i]].coord[2][0]]
-			ac_v = [self.nodes[ac[i]].coord[0][0]-self.nodes[a0[i]].coord[0][0],
-					self.nodes[ac[i]].coord[1][0]-self.nodes[a0[i]].coord[1][0],
-					self.nodes[ac[i]].coord[2][0]-self.nodes[a0[i]].coord[2][0]]
-			ad_v = [self.nodes[ad[i]].coord[0][0]-self.nodes[a0[i]].coord[0][0],
-					self.nodes[ad[i]].coord[1][0]-self.nodes[a0[i]].coord[1][0],
-					self.nodes[ad[i]].coord[2][0]-self.nodes[a0[i]].coord[2][0]]
-			volume += np.linalg.det(np.array([ab_v,ac_v,ad_v]))/6.0
-		self.M = np.identity(60)*(self.section.material.density*volume*0.05)
+    def calcStiffnessMatrix(self):
+        '''
+    Calculate the element stiffness matrix using
+    isoparametric shape functions and Gauss Quadrature.
+    '''
+        self.K = np.array([[0.0,]*60,]*60)
+        gauss = len(self.gaussPnts)
+
+        ksi = 0.0
+        eta = 0.0
+        zeta = 0.0
+        w_i = 0.0
+        w_j = 0.0
+        w_k = 0.0
+
+        for i in range(gauss):
+            ksi = self.gaussPnts[i][0]
+            w_i = self.gaussPnts[i][1]
+
+            for j in range(gauss):
+                eta = self.gaussPnts[j][0]
+                w_j = self.gaussPnts[j][1]
+
+                for k in range(gauss):
+                    zeta = self.gaussPnts[k][0]
+                    w_k = self.gaussPnts[k][1]
+
+                    [detJ,B] = self.calcStrainDisplacementMatrix(ksi,eta,zeta)
+                    self.K = ((B.transpose().dot(self.section.E)).dot(B))*(w_i*w_j*w_k*detJ) + self.K
 
 
-	def calcStrain(self,u,calcStrain,calcStress,sol):
-		'''
-	Use the element strain-displacement matrix and 
-	node displacements to find stresses and strains
-	in element at integration points and at nodes as
-	well as midpoints of element sides for better
-	contour plots.
-	'''
-		if calcStrain == True:
-			self.solutions[sol]['strain'] = {'int_points': {}, 'nodal': {}}
-		if calcStress == True:
-			self.solutions[sol]['stress'] = {'int_points': {}, 'nodal': {}}
+    def calcMassMatrix(self):
+        '''
+    Calculate the element mass matrix using the
+    lumped mass matrix method.
+    '''
+        a0 = [0, 0, 0, 0, 2]
+        ab = [1, 5, 5, 2, 6]
+        ac = [2, 2, 7, 3, 7]
+        ad = [5, 7, 4, 7, 5]
+        volume = 0.
+        for i in range(5):
+            ab_v = [self.nodes[ab[i]].coord[0][0]-self.nodes[a0[i]].coord[0][0],
+                    self.nodes[ab[i]].coord[1][0]-self.nodes[a0[i]].coord[1][0],
+                    self.nodes[ab[i]].coord[2][0]-self.nodes[a0[i]].coord[2][0]]
+            ac_v = [self.nodes[ac[i]].coord[0][0]-self.nodes[a0[i]].coord[0][0],
+                    self.nodes[ac[i]].coord[1][0]-self.nodes[a0[i]].coord[1][0],
+                    self.nodes[ac[i]].coord[2][0]-self.nodes[a0[i]].coord[2][0]]
+            ad_v = [self.nodes[ad[i]].coord[0][0]-self.nodes[a0[i]].coord[0][0],
+                    self.nodes[ad[i]].coord[1][0]-self.nodes[a0[i]].coord[1][0],
+                    self.nodes[ad[i]].coord[2][0]-self.nodes[a0[i]].coord[2][0]]
+            volume += np.linalg.det(np.array([ab_v,ac_v,ad_v]))/6.0
+        self.M = np.identity(60)*(self.section.material.density*volume*0.05)
 
-		gauss = len(self.gaussPnts)
-		ngauss = gauss**3
-		nodal = 26
 
-		ksi = 0.0
-		eta = 0.0
-		zeta = 0.0
+    def calcStrain(self,u,calcStrain,calcStress,sol):
+        '''
+    Use the element strain-displacement matrix and 
+    node displacements to find stresses and strains
+    in element at integration points and at nodes as
+    well as midpoints of element sides for better
+    contour plots.
+    '''
+        if calcStrain == True:
+            self.solutions[sol]['strain'] = {'int_points': {}, 'nodal': {}}
+        if calcStress == True:
+            self.solutions[sol]['stress'] = {'int_points': {}, 'nodal': {}}
 
-		h = 1
-		for i in range(gauss):
-			ksi = self.gaussPnts[i][0]
-			for j in range(gauss):
-				eta = self.gaussPnts[j][0]
-				for k in range(gauss):
-					zeta = self.gaussPnts[k][0]
+        gauss = len(self.gaussPnts)
+        ngauss = gauss**3
+        nodal = 26
 
-					[detJ,B] = self.calcStrainDisplacementMatrix(zeta,eta,ksi)
-					if calcStrain:
-						self.solutions[sol]['strain']['int_points'][h] = {'strain_tensor': B.dot(u), 
-												'VonMises': 0., 'MaxPrinc': 0., 'MinPrinc': 0., 'MaxShear': 0.}
-					if calcStress:
-						self.solutions[sol]['stress']['int_points'][h] = {'stress_tensor': self.section.E.dot(B.dot(u)), 
-												'VonMises': 0., 'MaxPrinc': 0., 'MinPrinc': 0., 'MaxShear': 0.}
-					h += 1
+        ksi = 0.0
+        eta = 0.0
+        zeta = 0.0
 
-		ksietazeta = [[-1.,-1.,-1.], [ 1.,-1.,-1.], [ 1., 1.,-1.], [-1., 1.,-1.], [-1.,-1., 1.],
-					  [ 1.,-1., 1.], [ 1., 1., 1.], [-1., 1., 1.], [ 0.,-1.,-1.], [ 1., 0.,-1.],
-					  [ 0., 1.,-1.], [-1., 0.,-1.], [-1.,-1., 0.], [ 1.,-1., 0.], [ 1., 1., 0.],
-					  [-1., 1., 0.], [ 0.,-1., 1.], [ 1., 0., 1.], [ 0., 1., 1.], [-1., 0., 1.],
-					  [ 0., 0.,-1.], [ 0., 0., 1.], [ 0.,-1., 0.], [ 1., 0., 0.], [ 0., 1., 0.], [-1., 0., 0.]]
-		for j in range(nodal):
-			ksi = ksietazeta[j][0]
-			eta = ksietazeta[j][1]
-			zeta = ksietazeta[j][2]
+        h = 1
+        for i in range(gauss):
+            ksi = self.gaussPnts[i][0]
+            for j in range(gauss):
+                eta = self.gaussPnts[j][0]
+                for k in range(gauss):
+                    zeta = self.gaussPnts[k][0]
 
-			[detJ,B] = self.calcStrainDisplacementMatrix(zeta,eta,ksi)
+                    [detJ,B] = self.calcStrainDisplacementMatrix(zeta,eta,ksi)
+                    if calcStrain:
+                        self.solutions[sol]['strain']['int_points'][h] = {'strain_tensor': B.dot(u), 
+                                                'VonMises': 0., 'MaxPrinc': 0., 'MinPrinc': 0., 'MaxShear': 0.}
+                    if calcStress:
+                        self.solutions[sol]['stress']['int_points'][h] = {'stress_tensor': self.section.E.dot(B.dot(u)), 
+                                                'VonMises': 0., 'MaxPrinc': 0., 'MinPrinc': 0., 'MaxShear': 0.}
+                    h += 1
 
-			if calcStrain:
-				self.solutions[sol]['strain']['nodal'][j+1] = {'strain_tensor': B.dot(u), 
-									'VonMises': 0., 'MaxPrinc': 0., 'MinPrinc': 0., 'MaxShear': 0.}
-			if calcStress:
-				self.solutions[sol]['stress']['nodal'][j+1] = {'stress_tensor': self.section.E.dot(B.dot(u)), 
-									'VonMises': 0., 'MaxPrinc': 0., 'MinPrinc': 0., 'MaxShear': 0.}
+        ksietazeta = [[-1.,-1.,-1.], [ 1.,-1.,-1.], [ 1., 1.,-1.], [-1., 1.,-1.], [-1.,-1., 1.],
+                      [ 1.,-1., 1.], [ 1., 1., 1.], [-1., 1., 1.], [ 0.,-1.,-1.], [ 1., 0.,-1.],
+                      [ 0., 1.,-1.], [-1., 0.,-1.], [-1.,-1., 0.], [ 1.,-1., 0.], [ 1., 1., 0.],
+                      [-1., 1., 0.], [ 0.,-1., 1.], [ 1., 0., 1.], [ 0., 1., 1.], [-1., 0., 1.],
+                      [ 0., 0.,-1.], [ 0., 0., 1.], [ 0.,-1., 0.], [ 1., 0., 0.], [ 0., 1., 0.], [-1., 0., 0.]]
+        for j in range(nodal):
+            ksi = ksietazeta[j][0]
+            eta = ksietazeta[j][1]
+            zeta = ksietazeta[j][2]
 
-		if calcStrain == True:
-			e = self.solutions[sol]['strain']['int_points']
-			for i in range(ngauss):
-				e[i+1]['VonMises'] = sqrt(((e[i+1]['strain_tensor'][0] - e[i+1]['strain_tensor'][1])**2 + \
-								     (e[i+1]['strain_tensor'][1] - e[i+1]['strain_tensor'][2])**2 + \
-									 (e[i+1]['strain_tensor'][0] - e[i+1]['strain_tensor'][2])**2 + \
-									 6*(e[i+1]['strain_tensor'][3]**2 + e[i+1]['strain_tensor'][4]**2 + \
-									 e[i+1]['strain_tensor'][5]**2))/2.0)
-				e[i+1]['Principal'] = np.linalg.eigvalsh( \
-								[[e[i+1]['strain_tensor'][0], e[i+1]['strain_tensor'][3], e[i+1]['strain_tensor'][4]],
-								 [e[i+1]['strain_tensor'][3], e[i+1]['strain_tensor'][1], e[i+1]['strain_tensor'][5]],
-								 [e[i+1]['strain_tensor'][4], e[i+1]['strain_tensor'][5], e[i+1]['strain_tensor'][2]]])
-				e[i+1]['MaxPrinc'] = max(e[i+1]['Principal'])
-				e[i+1]['MinPrinc'] = min(e[i+1]['Principal'])
-				e[i+1]['MaxShear'] = (e[i+1]['MaxPrinc']-e[i+1]['MinPrinc'])/2.0
+            [detJ,B] = self.calcStrainDisplacementMatrix(zeta,eta,ksi)
 
-			e = self.solutions[sol]['strain']['nodal']
-			for i in range(nodal):
-				e[i+1]['VonMises'] = sqrt(((e[i+1]['strain_tensor'][0] - e[i+1]['strain_tensor'][1])**2 + \
-								     (e[i+1]['strain_tensor'][1] - e[i+1]['strain_tensor'][2])**2 + \
-									 (e[i+1]['strain_tensor'][0] - e[i+1]['strain_tensor'][2])**2 + \
-									 6*(e[i+1]['strain_tensor'][3]**2 + e[i+1]['strain_tensor'][4]**2 + \
-									 e[i+1]['strain_tensor'][5]**2))/2.0)
-				e[i+1]['Principal'] = np.linalg.eigvalsh( \
-								[[e[i+1]['strain_tensor'][0], e[i+1]['strain_tensor'][3], e[i+1]['strain_tensor'][4]],
-								 [e[i+1]['strain_tensor'][3], e[i+1]['strain_tensor'][1], e[i+1]['strain_tensor'][5]],
-								 [e[i+1]['strain_tensor'][4], e[i+1]['strain_tensor'][5], e[i+1]['strain_tensor'][2]]])
-				e[i+1]['MaxPrinc'] = max(e[i+1]['Principal'])
-				e[i+1]['MinPrinc'] = min(e[i+1]['Principal'])
-				e[i+1]['MaxShear'] = (e[i+1]['MaxPrinc']-e[i+1]['MinPrinc'])/2.0
+            if calcStrain:
+                self.solutions[sol]['strain']['nodal'][j+1] = {'strain_tensor': B.dot(u), 
+                                    'VonMises': 0., 'MaxPrinc': 0., 'MinPrinc': 0., 'MaxShear': 0.}
+            if calcStress:
+                self.solutions[sol]['stress']['nodal'][j+1] = {'stress_tensor': self.section.E.dot(B.dot(u)), 
+                                    'VonMises': 0., 'MaxPrinc': 0., 'MinPrinc': 0., 'MaxShear': 0.}
 
-		if calcStress == True:
-			s = self.solutions[sol]['stress']['int_points']
-			for i in range(ngauss):
-				s[i+1]['VonMises'] = sqrt(((s[i+1]['stress_tensor'][0] - s[i+1]['stress_tensor'][1])**2 + \
-								     (s[i+1]['stress_tensor'][1] - s[i+1]['stress_tensor'][2])**2 + \
-									 (s[i+1]['stress_tensor'][0] - s[i+1]['stress_tensor'][2])**2 + \
-									 6*(s[i+1]['stress_tensor'][3]**2 + s[i+1]['stress_tensor'][4]**2 + \
-									 s[i+1]['stress_tensor'][5]**2))/2.0)
-				s[i+1]['Principal'] = np.linalg.eigvalsh( \
-								[[s[i+1]['stress_tensor'][0], s[i+1]['stress_tensor'][3], s[i+1]['stress_tensor'][4]],
-								 [s[i+1]['stress_tensor'][3], s[i+1]['stress_tensor'][1], s[i+1]['stress_tensor'][5]],
-								 [s[i+1]['stress_tensor'][4], s[i+1]['stress_tensor'][5], s[i+1]['stress_tensor'][2]]])
-				s[i+1]['MaxPrinc'] = max(s[i+1]['Principal'])
-				s[i+1]['MinPrinc'] = min(s[i+1]['Principal'])
-				s[i+1]['MaxShear'] = (s[i+1]['MaxPrinc']-s[i+1]['MinPrinc'])/2.0
+        if calcStrain == True:
+            e = self.solutions[sol]['strain']['int_points']
+            for i in range(ngauss):
+                e[i+1]['VonMises'] = sqrt(((e[i+1]['strain_tensor'][0] - e[i+1]['strain_tensor'][1])**2 + \
+                                     (e[i+1]['strain_tensor'][1] - e[i+1]['strain_tensor'][2])**2 + \
+                                     (e[i+1]['strain_tensor'][0] - e[i+1]['strain_tensor'][2])**2 + \
+                                     6*(e[i+1]['strain_tensor'][3]**2 + e[i+1]['strain_tensor'][4]**2 + \
+                                     e[i+1]['strain_tensor'][5]**2))/2.0)
+                e[i+1]['Principal'] = np.linalg.eigvalsh( \
+                                [[e[i+1]['strain_tensor'][0], e[i+1]['strain_tensor'][3], e[i+1]['strain_tensor'][4]],
+                                 [e[i+1]['strain_tensor'][3], e[i+1]['strain_tensor'][1], e[i+1]['strain_tensor'][5]],
+                                 [e[i+1]['strain_tensor'][4], e[i+1]['strain_tensor'][5], e[i+1]['strain_tensor'][2]]])
+                e[i+1]['MaxPrinc'] = max(e[i+1]['Principal'])
+                e[i+1]['MinPrinc'] = min(e[i+1]['Principal'])
+                e[i+1]['MaxShear'] = (e[i+1]['MaxPrinc']-e[i+1]['MinPrinc'])/2.0
 
-			s = self.solutions[sol]['stress']['nodal']
-			for i in range(nodal):
-				s[i+1]['VonMises'] = sqrt(((s[i+1]['stress_tensor'][0] - s[i+1]['stress_tensor'][1])**2 + \
-								     (s[i+1]['stress_tensor'][1] - s[i+1]['stress_tensor'][2])**2 + \
-									 (s[i+1]['stress_tensor'][0] - s[i+1]['stress_tensor'][2])**2 + \
-									 6*(s[i+1]['stress_tensor'][3]**2 + s[i+1]['stress_tensor'][4]**2 + \
-									 s[i+1]['stress_tensor'][5]**2))/2.0)
-				s[i+1]['Principal'] = np.linalg.eigvalsh( \
-								[[s[i+1]['stress_tensor'][0], s[i+1]['stress_tensor'][3], s[i+1]['stress_tensor'][4]],
-								 [s[i+1]['stress_tensor'][3], s[i+1]['stress_tensor'][1], s[i+1]['stress_tensor'][5]],
-								 [s[i+1]['stress_tensor'][4], s[i+1]['stress_tensor'][5], s[i+1]['stress_tensor'][2]]])
-				s[i+1]['MaxPrinc'] = max(s[i+1]['Principal'])
-				s[i+1]['MinPrinc'] = min(s[i+1]['Principal'])
-				s[i+1]['MaxShear'] = (s[i+1]['MaxPrinc']-s[i+1]['MinPrinc'])/2.0
+            e = self.solutions[sol]['strain']['nodal']
+            for i in range(nodal):
+                e[i+1]['VonMises'] = sqrt(((e[i+1]['strain_tensor'][0] - e[i+1]['strain_tensor'][1])**2 + \
+                                     (e[i+1]['strain_tensor'][1] - e[i+1]['strain_tensor'][2])**2 + \
+                                     (e[i+1]['strain_tensor'][0] - e[i+1]['strain_tensor'][2])**2 + \
+                                     6*(e[i+1]['strain_tensor'][3]**2 + e[i+1]['strain_tensor'][4]**2 + \
+                                     e[i+1]['strain_tensor'][5]**2))/2.0)
+                e[i+1]['Principal'] = np.linalg.eigvalsh( \
+                                [[e[i+1]['strain_tensor'][0], e[i+1]['strain_tensor'][3], e[i+1]['strain_tensor'][4]],
+                                 [e[i+1]['strain_tensor'][3], e[i+1]['strain_tensor'][1], e[i+1]['strain_tensor'][5]],
+                                 [e[i+1]['strain_tensor'][4], e[i+1]['strain_tensor'][5], e[i+1]['strain_tensor'][2]]])
+                e[i+1]['MaxPrinc'] = max(e[i+1]['Principal'])
+                e[i+1]['MinPrinc'] = min(e[i+1]['Principal'])
+                e[i+1]['MaxShear'] = (e[i+1]['MaxPrinc']-e[i+1]['MinPrinc'])/2.0
+
+        if calcStress == True:
+            s = self.solutions[sol]['stress']['int_points']
+            for i in range(ngauss):
+                s[i+1]['VonMises'] = sqrt(((s[i+1]['stress_tensor'][0] - s[i+1]['stress_tensor'][1])**2 + \
+                                     (s[i+1]['stress_tensor'][1] - s[i+1]['stress_tensor'][2])**2 + \
+                                     (s[i+1]['stress_tensor'][0] - s[i+1]['stress_tensor'][2])**2 + \
+                                     6*(s[i+1]['stress_tensor'][3]**2 + s[i+1]['stress_tensor'][4]**2 + \
+                                     s[i+1]['stress_tensor'][5]**2))/2.0)
+                s[i+1]['Principal'] = np.linalg.eigvalsh( \
+                                [[s[i+1]['stress_tensor'][0], s[i+1]['stress_tensor'][3], s[i+1]['stress_tensor'][4]],
+                                 [s[i+1]['stress_tensor'][3], s[i+1]['stress_tensor'][1], s[i+1]['stress_tensor'][5]],
+                                 [s[i+1]['stress_tensor'][4], s[i+1]['stress_tensor'][5], s[i+1]['stress_tensor'][2]]])
+                s[i+1]['MaxPrinc'] = max(s[i+1]['Principal'])
+                s[i+1]['MinPrinc'] = min(s[i+1]['Principal'])
+                s[i+1]['MaxShear'] = (s[i+1]['MaxPrinc']-s[i+1]['MinPrinc'])/2.0
+
+            s = self.solutions[sol]['stress']['nodal']
+            for i in range(nodal):
+                s[i+1]['VonMises'] = sqrt(((s[i+1]['stress_tensor'][0] - s[i+1]['stress_tensor'][1])**2 + \
+                                     (s[i+1]['stress_tensor'][1] - s[i+1]['stress_tensor'][2])**2 + \
+                                     (s[i+1]['stress_tensor'][0] - s[i+1]['stress_tensor'][2])**2 + \
+                                     6*(s[i+1]['stress_tensor'][3]**2 + s[i+1]['stress_tensor'][4]**2 + \
+                                     s[i+1]['stress_tensor'][5]**2))/2.0)
+                s[i+1]['Principal'] = np.linalg.eigvalsh( \
+                                [[s[i+1]['stress_tensor'][0], s[i+1]['stress_tensor'][3], s[i+1]['stress_tensor'][4]],
+                                 [s[i+1]['stress_tensor'][3], s[i+1]['stress_tensor'][1], s[i+1]['stress_tensor'][5]],
+                                 [s[i+1]['stress_tensor'][4], s[i+1]['stress_tensor'][5], s[i+1]['stress_tensor'][2]]])
+                s[i+1]['MaxPrinc'] = max(s[i+1]['Principal'])
+                s[i+1]['MinPrinc'] = min(s[i+1]['Principal'])
+                s[i+1]['MaxShear'] = (s[i+1]['MaxPrinc']-s[i+1]['MinPrinc'])/2.0
 
 
 

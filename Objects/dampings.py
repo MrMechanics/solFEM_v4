@@ -14,37 +14,37 @@
 
 
 class Damping(object):
-	'''
+    '''
 Base class for damping properties.
 '''
-	def __init__(self,name):
-		self.name = name
+    def __init__(self,name):
+        self.name = name
 
 
 
 
 class Viscous(Damping):
-	'''
+    '''
 Viscous damping with a fixed
 damping ratio.
 '''
-	def __init__(self,name,ratio):
-		self.type = 'Viscous'
-		self.dampRatio = ratio
-		super(Viscous,self).__init__(name)
+    def __init__(self,name,ratio):
+        self.type = 'Viscous'
+        self.dampRatio = ratio
+        super(Viscous,self).__init__(name)
 
 
 
 
 class Frequency(Damping):
-	'''
+    '''
 Frequency damping with viscous
 damping changing by frequency.
 '''
-	def __init__(self,name,ratio=1.0):
-		self.type = 'Frequency'
-		self.dampRatio = ratio
-		super(Frequency,self).__init__(name)
+    def __init__(self,name,ratio=1.0):
+        self.type = 'Frequency'
+        self.dampRatio = ratio
+        super(Frequency,self).__init__(name)
 
 
 

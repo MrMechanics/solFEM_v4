@@ -1,596 +1,42 @@
 #
 #
-#    reader.py
+#	reader.py
 #  -----------
 #
-#    This is the reader module. It has objects used for reading
-#   mesh files (*.sol, *.dat, *.inp, *.bdf), model files (*.mdl)
-#   and step-files (*.step, *.STEP, *.stp, *.STP).
+#	This is the reader module. It generates an InputData object, by reading
+# 	data from the input file (*.sol). This InputData object is used by the
+#	FEModel object in solFEM.py to run the various solvers.
 #
 
 
 import os
-import sys
-sys.path.insert(1, '../work_directory')
-import re
 from timeit import time
-
-from sol_sets import expand_id_ranges, parse_result_spec_from_line, parse_set_id
-
-# Lines that begin model definition (end of an ignored SOLUTION block in INCLUDE).
-_MODEL_LINE_KEYWORDS = frozenset({
-    'MATERIAL', 'SECTION', 'CONSTRAINT', 'BOUNDARY', 'LOAD', 'DAMPING',
-    'TABLE', 'SET_NODES', 'SET_ELEMENTS', 'NODE', 'ELEMENT', 'BEAMORIENT',
-    'INCLUDE',
-})
+from resultfields import (
+    HISTORY_NODE_CAP, HISTORY_ELEMENT_CAP,
+    HISTORY_NODE_RESULTS, HISTORY_ELEMENT_RESULTS,
+)
 
 
 
 
 
-class StepFileData(object):
-    '''
-Class for geometry input read from step-files. This
-object first reads a step-file, possibly does some
-checks, and then stores the data from that step-file
-for easy access by the Part object.
-'''
-    def __init__(self,filename):
-
-        self.filename = filename
-        for i in range(len(filename)):
-            if filename[-i-1] == '/' or filename[-i-1] == '\\':
-                if filename[-4:] in ['STEP', 'step']:
-                    self.name = str(filename[-i:-4])
-                if filename[-3:] in ['STP', 'stp']:
-                    self.name = str(filename[-i:-4])
-                break
-            else:
-                if filename[-4:] in ['STEP', 'step']:
-                    self.name = str(filename[:-5])
-                if filename[-3:] in ['STP', 'stp']:
-                    self.name = str(filename[:-5])
-        
-        print('\nReading step file... ', end='')
-        self.parse_step_file()
-        print('Finished!')
-
-        
-        
-    def parse_step_file(self):
-        self.round_to_decimal_place = 3
-        
-        self.cartesian_point = {}
-        self.direction = {}
-        self.vertex_point = {}
-        self.vector = {}
-        self.axis1_placement = {}
-        self.axis2_placement_3D = {}
-        self.line = {}
-        self.circle = {}
-        self.ellipse = {}
-        self.b_spline_curve = {}
-        self.edge_curve = {}
-        self.oriented_edge = {}
-        self.edge_loop = {}
-        self.plane = {}
-        self.cylindrical_surface = {}
-        self.toroidal_surface = {}
-        self.conical_surface = {}
-        self.surface_of_revolution = {}
-        self.surface_of_linear_extrusion = {}
-        self.b_spline_surface = {}
-        self.face_bound = {}
-        self.face_outer_bound = {}
-        self.advanced_face = {}
-        self.closed_shell = {}
-        self.open_shell = {}
-        self.manifold_solid_brep = {}
-        self.shell_based_surface_model = {}
-        self.advanced_brep_shape_representation = {}
-        self.manifold_surface_shape_representation = {}
-    
-        with open(self.filename, 'r') as f:
-            entry = ""
-            for line in f:
-                entry += line.strip()
-                if ';' in line:  # Indicates the end of an entry
-                    parsed_data = self.parse_line(entry)
-                    if parsed_data:
-                        data_type, index, data = parsed_data
-    
-                        if data_type == "CARTESIAN_POINT":
-                            self.cartesian_point[index] = data
-                        elif data_type == "DIRECTION":
-                            self.direction[index] = data
-                        elif data_type == "VERTEX_POINT":
-                            self.vertex_point[index] = data
-                        elif data_type == "VECTOR":
-                            self.vector[index] = data
-                        elif data_type == "AXIS1_PLACEMENT":
-                            self.axis1_placement[index] = data 
-                        elif data_type == "AXIS2_PLACEMENT_3D":
-                            self.axis2_placement_3D[index] = data 
-                        elif data_type == "LINE":
-                            self.line[index] = data
-                        elif data_type == "CIRCLE":
-                            self.circle[index] = data 
-                        elif data_type == "ELLIPSE":
-                            self.ellipse[index] = data 
-                        elif data_type == "B_SPLINE_CURVE_WITH_KNOTS":
-                            self.b_spline_curve[index] = data
-                        elif data_type == "EDGE_CURVE":
-                            self.edge_curve[index] = data 
-                        elif data_type == "ORIENTED_EDGE":
-                            self.oriented_edge[index] = data 
-                        elif data_type == "EDGE_LOOP":
-                            self.edge_loop[index] = data 
-                        elif data_type == "PLANE":
-                            self.plane[index] = data 
-                        elif data_type == "CYLINDRICAL_SURFACE":
-                            self.cylindrical_surface[index] = data 
-                        elif data_type == "TOROIDAL_SURFACE":
-                            self.toroidal_surface[index] = data 
-                        elif data_type == "CONICAL_SURFACE":
-                            self.conical_surface[index] = data 
-                        elif data_type == "SURFACE_OF_REVOLUTION":
-                            self.surface_of_revolution[index] = data 
-                        elif data_type == "SURFACE_OF_LINEAR_EXTRUSION":
-                            self.surface_of_linear_extrusion[index] = data 
-                        elif data_type == "B_SPLINE_SURFACE":
-                            self.b_spline_surface[index] = data 
-                        elif data_type == "FACE_BOUND":
-                            self.face_bound[index] = data 
-                        elif data_type == "FACE_OUTER_BOUND":
-                            self.face_outer_bound[index] = data 
-                        elif data_type == "ADVANCED_FACE":
-                            self.advanced_face[index] = data 
-                        elif data_type == "CLOSED_SHELL":
-                            self.closed_shell[index] = data 
-                        elif data_type == "OPEN_SHELL":
-                            self.open_shell[index] = data 
-                        elif data_type == "MANIFOLD_SOLID_BREP":
-                            self.manifold_solid_brep[index] = data 
-                        elif data_type == "SHELL_BASED_SURFACE_MODEL":
-                            self.shell_based_surface_model[index] = data 
-                        elif data_type == "ADVANCED_BREP_SHAPE_REPRESENTATION":
-                            self.advanced_brep_shape_representation[index] = data 
-                        elif data_type == "MANIFOLD_SURFACE_SHAPE_REPRESENTATION":
-                            self.manifold_surface_shape_representation[index] = data 
-                    
-                    entry = ""  # Reset the entry for the next round
-                    
-                    
-    def parse_line(self,line):
-        match = re.match(r'#(\d+)\s*=\s*(\w+)\s*\(\s*\'[^\']*\'\s*,(.+)\)\s*;', line)
-        if not match:
-            if 'B_SPLINE_SURFACE' in line:
-                index_match = re.match(r'#(\d+)', line)
-                if not index_match:
-                    return None
-                index = int(index_match.group(1))
-                return 'B_SPLINE_SURFACE', index, self.parse_b_spline_surface(line)
-            if 'BOUNDED_CURVE' in line:
-                index_match = re.match(r'#(\d+)', line)
-                if not index_match:
-                    return None
-                index = int(index_match.group(1))
-                return 'B_SPLINE_CURVE_WITH_KNOTS', index, self.parse_b_spline_curve(line)
-            return None
-    
-        index = int(match.group(1))
-        data_type = match.group(2)
-        data = match.group(3)
-    
-        if data_type in ["CARTESIAN_POINT", "DIRECTION"]:
-            coords = tuple(round(float(val),self.round_to_decimal_place) for val in re.findall(r'(-?\d+\.?\d*[eE]?[-+]?\d*)', data))
-            return data_type, index, coords
-    
-        elif data_type == "VERTEX_POINT":
-            vertex = int(re.search(r'#(\d+)', data).group(1))
-            return data_type, index, vertex
-    
-        elif data_type == "VECTOR":
-            components = [comp.strip() for comp in data.split(',')]
-            ref_point = int(re.search(r'#(\d+)', components[0]).group(1))
-            magnitude = round(float(components[1]),self.round_to_decimal_place)
-            return data_type, index, (ref_point, magnitude)
-    
-        elif data_type == "AXIS1_PLACEMENT":
-            components = [comp.strip() for comp in data.split(',')]
-            refs = tuple(int(val) for val in re.findall(r'#(\d+)', data))
-            return data_type, index, refs
-        
-        elif data_type == "AXIS2_PLACEMENT_3D":
-            components = [comp.strip() for comp in data.split(',')]
-            refs = tuple(int(val) for val in re.findall(r'#(\d+)', data))
-            return data_type, index, refs
-        
-        elif data_type == "LINE":
-            points = tuple(int(val) for val in re.findall(r'#(\d+)', data))
-            return data_type, index, points
-    
-        elif data_type == "CIRCLE":
-            components = [comp.strip() for comp in data.split(',')]
-            ref_point = int(re.search(r'#(\d+)', components[0]).group(1))
-            radius = round(float(components[1]),self.round_to_decimal_place)
-            return data_type, index, (ref_point, radius)
-    
-        elif data_type == "ELLIPSE":
-            components = [comp.strip() for comp in data.split(',')]
-            ref_point = int(re.search(r'#(\d+)', components[0]).group(1))
-            major_radius = round(float(components[1]),self.round_to_decimal_place)
-            minor_radius = round(float(components[2]),self.round_to_decimal_place)
-            return data_type, index, (ref_point, major_radius, minor_radius)
-    
-        elif data_type == "B_SPLINE_CURVE_WITH_KNOTS":
-            # Extract degree
-            degree = int(re.search(r'\d+', data).group())
-            
-            # Use the regex pattern to capture the control points, booleans, knot multiplicities, and knot values
-            pattern = r"\(([^)]*)\)[\s,]*\.UNSPECIFIED\.[\s,]*\.(F|T)\.[\s,]*\.(F|T)\.[\s,]*\(([^)]*)\)[\s,]*\(([^)]*)\)"
-            matches = re.search(pattern, data)
-            
-            # If not matched, raise error
-            if not matches:
-                raise ValueError("Unexpected data format for B_SPLINE_CURVE_WITH_KNOTS")
-            
-            # Extract control points
-            control_points_matches = re.findall(r'#(\d+)', matches.group(1))
-            control_points = tuple(map(int, control_points_matches))
-            
-            # Extract planar and closed booleans
-            planar = True if matches.group(2) == "T" else False
-            closed = True if matches.group(3) == "T" else False
-            
-            # Extract knot multiplicities
-            knot_multiplicities_matches = re.findall(r'(\d+)', matches.group(4))
-            knot_multiplicities = tuple(map(int, knot_multiplicities_matches))
-            
-            # Extract knot values
-            knot_value_matches = re.findall(r'(-?\d+\.\d+e?-?\d+)', matches.group(5))
-            knot_values = tuple(map(float, knot_value_matches))
-            
-            return data_type, index, {
-                'degree': degree, 
-                'control_points': control_points, 
-                'planar': planar, 
-                'closed': closed, 
-                'knot_multiplicities': knot_multiplicities, 
-                'knot_values': knot_values
-            }
-    
-        elif data_type == "EDGE_CURVE":
-            components = [comp.strip() for comp in data.split(',')]
-        
-            # Extracting refs
-            try:
-                ref1 = int(components[0][1:]) if "#" in components[0] else None
-                ref2 = int(components[1][1:]) if "#" in components[1] else None
-                ref3 = int(components[2][1:]) if "#" in components[2] else None
-            except ValueError:
-                return None
-    
-            bool_val = components[3] == ".T."
-            result = (ref1, ref2, ref3, bool_val)
-            return data_type, index, result
-    
-        elif data_type == "ORIENTED_EDGE":
-            components = [comp.strip() for comp in data.split(',')]
-        
-            # Extracting refs
-            try:
-                ref1 = int(components[0][1:]) if "#" in components[0] else None
-                ref2 = int(components[1][1:]) if "#" in components[1] else None
-                ref3 = int(components[2][1:]) if "#" in components[2] else None
-            except ValueError:
-                return None
-        
-            bool_val = components[3] == ".T."
-            result = (ref1, ref2, ref3, bool_val)
-            return data_type, index, result
-        
-        elif data_type == "EDGE_LOOP":
-            # Remove newline characters for consistent parsing
-            cleaned_data = data.replace('\n', '').replace('\r', '')
-            
-            # Extract all references between the parentheses
-            refs_matches = re.search(r'\(([^)]+)\)', cleaned_data)
-            if not refs_matches:
-                return None  # or handle this case as needed
-            refs_str = refs_matches.group(1)
-            refs = tuple(int(val) for val in re.findall(r'#(\d+)', refs_str))
-            
-            return data_type, index, refs
-        
-        elif data_type == "PLANE":
-            plane = int(re.search(r'#(\d+)', data).group(1))
-            return data_type, index, plane
-    
-        elif data_type == "CYLINDRICAL_SURFACE":
-            components = [comp.strip() for comp in data.split(',')]
-            ref_point = int(re.search(r'#(\d+)', components[0]).group(1))
-            radius = round(float(components[1]),self.round_to_decimal_place)
-            return data_type, index, (ref_point, radius)
-    
-        elif data_type == "TOROIDAL_SURFACE":
-            components = [comp.strip() for comp in data.split(',')]
-            ref_point = int(re.search(r'#(\d+)', components[0]).group(1))
-            major_radius = round(float(components[1]),self.round_to_decimal_place)
-            minor_radius = round(float(components[2]),self.round_to_decimal_place)
-            return data_type, index, (ref_point, major_radius, minor_radius)
-    
-        elif data_type == "CONICAL_SURFACE":
-            components = [comp.strip() for comp in data.split(',')]
-            ref_point = int(re.search(r'#(\d+)', components[0]).group(1))
-            radius = round(float(components[1]),self.round_to_decimal_place)
-            semi_angle = round(float(components[2]),self.round_to_decimal_place)
-            return data_type, index, (ref_point, radius, semi_angle)
-    
-        elif data_type == "SURFACE_OF_REVOLUTION":
-            components = [comp.strip() for comp in data.split(',')]
-            refs = tuple(int(val) for val in re.findall(r'#(\d+)', data))
-            return data_type, index, refs
-        
-        elif data_type == "SURFACE_OF_LINEAR_EXTRUSION":
-            components = [comp.strip() for comp in data.split(',')]
-            refs = tuple(int(val) for val in re.findall(r'#(\d+)', data))
-            return data_type, index, refs
-        
-        elif data_type == "FACE_BOUND":
-            # Remove all newline characters
-            cleaned_data = data.replace('\n', '').replace('\r', '')
-            
-            # Extract the reference using regex
-            ref_match = re.search(r'#(\d+)', cleaned_data)
-            if not ref_match:
-                return None  # or handle this case as needed
-            ref = int(ref_match.group(1))
-            
-            bool_val = ".T." in cleaned_data
-            return data_type, index, (ref, bool_val)
-        
-        elif data_type == "FACE_OUTER_BOUND":
-            # Remove all newline characters
-            cleaned_data = data.replace('\n', '').replace('\r', '')
-            
-            # Extract the reference using regex
-            ref_match = re.search(r'#(\d+)', cleaned_data)
-            if not ref_match:
-                return None  # or handle this case as needed
-            ref = int(ref_match.group(1))
-            
-            bool_val = ".T." in cleaned_data
-            return data_type, index, (ref, bool_val)
-    
-        elif data_type == "ADVANCED_FACE":
-            # Remove all newline characters
-            cleaned_data = data.replace('\n', '').replace('\r', '')
-            
-            # Find the indices of the opening and closing parentheses for the ref values
-            start_idx = cleaned_data.find('(')
-            end_idx = cleaned_data.find(')', start_idx)
-            
-            if start_idx != -1 and end_idx != -1:
-                # Extract the content between the parentheses
-                refs_str = cleaned_data[start_idx+1:end_idx]
-                
-                # Extract the individual references
-                refs = tuple(map(int, re.findall(r'#(\d+)', refs_str)))
-            else:
-                return None  # or handle this case as needed
-            
-            last_ref_match = re.search(r'#(\d+)', cleaned_data[end_idx:])
-            if not last_ref_match:
-                return None  # or handle this case as needed
-            last_ref = int(last_ref_match.group(1))
-            
-            bool_val = ".T." in cleaned_data[end_idx:]
-            return data_type, index, (*refs, last_ref, bool_val)
-    
-        elif data_type == "CLOSED_SHELL":
-            # Remove all newline characters
-            cleaned_data = data.replace('\n', '').replace('\r', '')
-            
-            # Find the indices of the opening and closing parentheses
-            start_idx = cleaned_data.find('(')
-            end_idx = cleaned_data.rfind(')')
-            
-            if start_idx != -1 and end_idx != -1:
-                # Extract the content between the parentheses
-                refs_str = cleaned_data[start_idx+1:end_idx]
-                
-                # Extract the individual references
-                refs = tuple(map(int, re.findall(r'#(\d+)', refs_str)))
-                return data_type, index, refs
-            else:
-                return None
-        
-        elif data_type == "OPEN_SHELL":
-            # Remove all newline characters
-            cleaned_data = data.replace('\n', '').replace('\r', '')
-            
-            # Find the indices of the opening and closing parentheses
-            start_idx = cleaned_data.find('(')
-            end_idx = cleaned_data.rfind(')')
-            
-            if start_idx != -1 and end_idx != -1:
-                # Extract the content between the parentheses
-                refs_str = cleaned_data[start_idx+1:end_idx]
-                
-                # Extract the individual references
-                refs = tuple(map(int, re.findall(r'#(\d+)', refs_str)))
-                return data_type, index, refs
-            else:
-                return None
-        
-        elif data_type == "MANIFOLD_SOLID_BREP":
-            ref_match = re.search(r'#(\d+)', data)
-            if ref_match:
-                ref = int(ref_match.group(1))
-                return data_type, index, ref
-            else:
-                return None
-    
-        elif data_type == "SHELL_BASED_SURFACE_MODEL":
-            ref_match = re.search(r'#(\d+)', data)
-            if ref_match:
-                ref = int(ref_match.group(1))
-                return data_type, index, ref
-            else:
-                return None
-    
-        elif data_type == "ADVANCED_BREP_SHAPE_REPRESENTATION":
-            components = [comp.strip() for comp in data.split(',')]
-            
-            # Extract all references from the components
-            all_refs = re.findall(r'#(\d+)', data)
-            
-            if not all_refs or len(all_refs) < 2:
-                return None  # Safety check in case we don't get expected data format
-            
-            refs = tuple(int(val) for val in all_refs[:-1])
-            last_ref = int(all_refs[-1])
-            
-            return data_type, index, (refs, last_ref)
-        
-        elif data_type == "MANIFOLD_SURFACE_SHAPE_REPRESENTATION":
-            components = [comp.strip() for comp in data.split(',')]
-            
-            # Extract all references from the components
-            all_refs = re.findall(r'#(\d+)', data)
-            
-            if not all_refs or len(all_refs) < 2:
-                return None  # Safety check in case we don't get expected data format
-            
-            refs = tuple(int(val) for val in all_refs[:-1])
-            last_ref = int(all_refs[-1])
-            
-            return data_type, index, (refs, last_ref)
-        
-        else:   
-            return None
-    
-    
-    def parse_b_spline_surface(self,line):
-        # B_SPLINE_SURFACE extraction
-        pattern_bspline = r"B_SPLINE_SURFACE\s*\(\s*(\d+),\s*(\d+),"
-        match_bspline = re.search(pattern_bspline, line)
-        u_degree = int(match_bspline.group(1))
-        v_degree = int(match_bspline.group(2))
-        
-        # Pattern to capture entire tuple structure
-        pattern_control_points_tuple = r"\(\s*(?:#\d+\s*,\s*)*#\d+\s*\)"
-            
-        # Find all tuples in the line
-        tuples_found = re.findall(pattern_control_points_tuple, line)
-        control_points = []
-        for t in tuples_found:
-            # Extract all individual control points from the tuple
-            control_points.append([int(x) for x in re.findall(r'#(\d+)', t)])
-    
-        # Pattern to capture boolean structure
-        pattern_boolean_structure = r"\.UNSPECIFIED\.\s*,\s*\.(F|T)\.\s*,\s*\.(F|T)\.\s*,\s*\.(F|T)\."
-        
-        # Find all booleans in the line
-        booleans_found = re.search(pattern_boolean_structure, line)
-        
-        closed_u = booleans_found.group(1) == 'T'
-        closed_v = booleans_found.group(2) == 'T'
-        polynomial = booleans_found.group(3) == 'T'
-    
-        # B_SPLINE_SURFACE_WITH_KNOTS extraction
-        pattern_knots = r"B_SPLINE_SURFACE_WITH_KNOTS\s*\(\s*\(([^)]*)\s*\),\s*\(([^)]*)\s*\),\s*\(([^)]*)\s*\),\s*\(([^)]*)\s*\),\s*\.UNSPECIFIED\.\s*\)"
-        match_knots = re.search(pattern_knots, line)
-        if not match_knots:
-            raise ValueError(f"Unexpected format for B_SPLINE_SURFACE_WITH_KNOTS in line: {line}")
-    
-        u_multiplicities = tuple(map(int, match_knots.group(1).split(',')))
-        v_multiplicities = tuple(map(int, match_knots.group(2).split(',')))
-        u_knots = tuple(map(float, match_knots.group(3).split(',')))
-        v_knots = tuple(map(float, match_knots.group(4).split(',')))
-    
-        # RATIONAL_B_SPLINE_SURFACE extraction (optional)
-        pattern_rational = r"RATIONAL_B_SPLINE_SURFACE\s*\(\s*\(\s*((\(\s*[+-]?\d+\.\d+(?:e[+-]?\d+)?\s*,\s*[+-]?\d+\.\d+(?:e[+-]?\d+)?\s*,\s*[+-]?\d+\.\d+(?:e[+-]?\d+)?\s*\)\s*,?\s*)+)\)\s*\)"
-        match_rational = re.search(pattern_rational, line)
-        weights = None
-        if match_rational:
-            # Here, the goal is to get all numbers from the nested tuples
-            raw = re.findall(r'(-?\d+\.\d+e?-?\d+)', match_rational.group(1))
-            n = len(control_points)
-            m = len(control_points[0])
-            weights = []
-            for u in range(n):
-                weights.append([])
-                for v in range(m):
-                    weights[u].append(raw[v])
-    
-        return {
-            'type': 'BOUNDED_SURFACE B_SPLINE_SURFACE',
-            'u_degree': u_degree,
-            'v_degree': v_degree,
-            'control_points': control_points,
-            'closed_u': closed_u,
-            'closed_v': closed_v,
-            'polynomial': polynomial,
-            'u_multiplicities': u_multiplicities,
-            'v_multiplicities': v_multiplicities,
-            'u_knots': u_knots,
-            'v_knots': v_knots,
-            'weights': weights
-        }
-
-
-    def parse_b_spline_curve(self,line):
-        # B_SPLINE_CURVE extraction
-        pattern_bspline = r"B_SPLINE_CURVE\s*\(\s*(\d+),\s*\(\s*(#\d+(?:\s*,\s*#\d+)*)\s*\)\s*,"
-        match_bspline = re.search(pattern_bspline, line)
-        if not match_bspline:
-            raise ValueError(f"Unexpected format for B_SPLINE_CURVE in line: {line}")
-    
-        degree = int(match_bspline.group(1))
-        control_points = tuple(map(int, re.findall(r'#(\d+)', match_bspline.group(2))))
-    
-        # B_SPLINE_CURVE_WITH_KNOTS extraction
-        pattern_knots = r"B_SPLINE_CURVE_WITH_KNOTS\s*\(\s*\(([^)]*)\)\s*,\s*\(([^)]*)\)\s*,"
-        match_knots = re.search(pattern_knots, line)
-        if not match_knots:
-            raise ValueError(f"Unexpected format for B_SPLINE_CURVE_WITH_KNOTS in line: {line}")
-    
-        multiplicities = tuple(map(int, match_knots.group(1).split(',')))
-        knots = tuple(map(float, match_knots.group(2).split(',')))
-    
-        # RATIONAL_B_SPLINE_CURVE extraction (optional)
-        pattern_rational = r"RATIONAL_B_SPLINE_CURVE\s*\(\s*\(([^)]*)\)\s*\)"
-        match_rational = re.search(pattern_rational, line)
-        weights = None
-        if match_rational:
-            weights = tuple(map(float, re.findall(r'(-?\d+\.\d+e?-?\d+)', match_rational.group(1))))
-    
-        return {
-            'type': 'B_SPLINE_CURVE',
-            'degree': degree,
-            'control_points': control_points,
-            'knot_multiplicities': multiplicities,
-            'knot_values': knots,
-            'weights': weights
-        }
-
-
-
-
-        
-
-
-
-class SolFileData(object):
+class InputData(object):
     '''
 Class for input read from *.sol-files. This object
 reads the data from the *.sol-file into a format that
 is accessible to the FEModel object.
 '''
-    def __init__(self, inputfile, skip_solutions=False, quiet=False):
+    # Model dictionaries inherited from an EIGENSOL *.sol (not solutions)
+    _EIGENSOL_MERGE_ATTRS = (
+        'nodes', 'nodesets', 'elements', 'elementsets',
+        'materials', 'sections', 'beamOrients',
+        'constraints', 'boundaries', 'loads', 'dampings', 'tables',
+    )
 
+    def __init__(self,inputfile):
+
+        self.inputfile = inputfile
+        self.inputdir = os.path.dirname(os.path.abspath(inputfile)) or os.getcwd()
         self.name = inputfile[:-4]
         for i in range(len(inputfile)):
             if inputfile[-i-1] == '/' or inputfile[-i-1] == '\\':
@@ -612,117 +58,199 @@ is accessible to the FEModel object.
         self.solutions = {}
 
         read_file_start = time.time()
-        if not quiet:
-            print('\n\tReading input file:', self.name, '...', end=' ')
-        self.input_error = self.readInput(inputfile, skip_solutions=skip_solutions, quiet=quiet)
-        if self.input_error == False and not quiet:
+        print('\n\tReading input file:', self.name, '...', end=' ')
+        self.input_error = self.readInput(inputfile)
+        if self.input_error == False:
             read_file_stop = time.time()
             self.read_time = read_file_stop - read_file_start
             print('%.3f seconds\n' % (self.read_time))
 
-    def _merge_result_spec(self, solution_name, result_key, line):
-        """Merge ``plot`` / ``text`` clauses from a RESULTS sub-line."""
-        spec = parse_result_spec_from_line(line)
-        if spec:
-            self.solutions[solution_name]['results'].setdefault(
-                result_key, {}).update(spec)
 
-    def _init_empty_sol_containers(self):
-        self.nodes = {}
-        self.nodesets = {}
-        self.elements = {}
-        self.elementsets = {}
-        self.materials = {}
-        self.meshes = {}
-        self.sections = {}
-        self.beamOrients = {}
-        self.loads = {}
-        self.boundaries = {}
-        self.constraints = {}
-        self.dampings = {}
-        self.tables = {}
-        self.solutions = {}
-
-    def _merge_include(self, include_ref, base_dir):
-        """Merge model data from another ``*.sol``; SOLUTION/RESULTS are ignored."""
-        path = include_ref
-        if not os.path.isabs(path):
-            path = os.path.join(base_dir, include_ref)
-        path = os.path.normpath(path)
-        if not os.path.isfile(path):
-            print('\n\tERROR: INCLUDE file not found: %s' % path)
-            return True
-        sub = SolFileData.__new__(SolFileData)
-        sub.name = os.path.splitext(os.path.basename(path))[0]
-        sub._init_empty_sol_containers()
-        sub.input_error = sub.readInput(path, skip_solutions=True, quiet=True)
-        if sub.input_error:
-            return True
-        for key in (
-                'nodes', 'nodesets', 'elements', 'elementsets', 'materials',
-                'sections', 'beamOrients', 'loads', 'boundaries', 'constraints',
-                'dampings', 'tables', 'meshes'):
-            self.__dict__[key].update(sub.__dict__[key])
-        print('\n\tIncluded model data from: %s (SOLUTION/RESULTS ignored)'
-              % os.path.basename(path))
-        return False
+    def _emptyClone(self):
+        '''Create an InputData shell for parsing a donor EIGENSOL file.'''
+        donor = InputData.__new__(InputData)
+        donor.inputfile = None
+        donor.inputdir = self.inputdir
+        donor.name = ''
+        donor.nodes = {}
+        donor.nodesets = {}
+        donor.elements = {}
+        donor.elementsets = {}
+        donor.materials = {}
+        donor.meshes = {}
+        donor.sections = {}
+        donor.beamOrients = {}
+        donor.loads = {}
+        donor.boundaries = {}
+        donor.constraints = {}
+        donor.dampings = {}
+        donor.tables = {}
+        donor.solutions = {}
+        return donor
 
 
-    def readInput(self, inputfile, skip_solutions=False, quiet=False):
+    def _mergeModelFromDonor(self, donor):
+        '''
+        Copy model definitions from donor *.sol into this InputData.
+        Local entries win (already present keys are left unchanged).
+        Solutions from the donor are never imported.
+        '''
+        for attr in self._EIGENSOL_MERGE_ATTRS:
+            dest = getattr(self, attr)
+            src = getattr(donor, attr)
+            for key, value in src.items():
+                if key in dest:
+                    continue
+                # Resolve relative table paths against the donor sol directory
+                if attr == 'tables' and isinstance(value, dict) and 'filename' in value:
+                    value = dict(value)
+                    fn = value['filename']
+                    if not os.path.isabs(fn) and not os.path.isfile(fn):
+                        alt = os.path.join(donor.inputdir, fn)
+                        if os.path.isfile(alt):
+                            value['filename'] = alt
+                dest[key] = value
+
+
+    def _importEigensolModels(self):
+        '''
+        For ModalDynamic solutions with EIGENSOL, load mesh / materials /
+        sections / sets / boundaries / constraints (etc.) from that *.sol
+        so standalone dynamic sols need not duplicate the model.
+        '''
+        ok = True
+        seen = set()
+        for sol_name, sdata in self.solutions.items():
+            if sdata.get('type') not in ['ModalDynamic', 'SteadyState']:
+                continue
+            eigensol = sdata.get('eigensol')
+            if not eigensol:
+                continue
+            if not os.path.isabs(eigensol):
+                path = os.path.normpath(os.path.join(self.inputdir, eigensol))
+            else:
+                path = os.path.normpath(eigensol)
+            sdata['eigensol'] = path
+            if path in seen:
+                continue
+            seen.add(path)
+            if not os.path.isfile(path):
+                print('\n\tERROR:')
+                print('\tEIGENSOL file not found for solution %s:' % sol_name)
+                print('\t%s' % path)
+                ok = False
+                continue
+            print('\n\tImporting model data from EIGENSOL: %s' % path)
+            donor = self._emptyClone()
+            donor.inputfile = path
+            donor.inputdir = os.path.dirname(os.path.abspath(path)) or os.getcwd()
+            for i in range(len(path)):
+                if path[-i-1] == '/' or path[-i-1] == '\\':
+                    donor.name = str(path[-i:-4])
+                    break
+            else:
+                donor.name = path[:-4] if path.lower().endswith('.sol') else path
+            # Parse donor model only — no validation, no nested EIGENSOL import
+            donor_error = donor.readInput(path, validate=False, import_eigensols=False)
+            if donor_error:
+                print('\n\tERROR:')
+                print('\tFailed to read EIGENSOL file: %s' % path)
+                ok = False
+                continue
+            self._mergeModelFromDonor(donor)
+        return ok
+
+
+    def _historyResultCapsExceeded(self, sol):
+        '''
+        ModalDynamic / SteadyState: plot/text nodesets cap at 25 nodes,
+        elementsets at 15 elements.
+        '''
+        exceeded = False
+        results = self.solutions[sol].get('results', {})
+        for result in HISTORY_NODE_RESULTS:
+            if result not in results or not isinstance(results[result], dict):
+                continue
+            for key in ('plot', 'text'):
+                if key not in results[result]:
+                    continue
+                ns = results[result][key]
+                if ns not in self.nodesets:
+                    print('\n\tERROR:\n\tSolution '+sol+' '+result+' '+key+' references undefined nodeset '+str(ns)+'.')
+                    exceeded = True
+                    continue
+                n = len(self.nodesets[ns])
+                if n > HISTORY_NODE_CAP:
+                    print('\n\tERROR:')
+                    print('\tSolution '+sol+' '+result+' '+key+' nodeset '+str(ns)+' has '+str(n)+' nodes.')
+                    print('\tMaximum is '+str(HISTORY_NODE_CAP)+' nodes for ModalDynamic / SteadyState.')
+                    exceeded = True
+        for result in HISTORY_ELEMENT_RESULTS:
+            if result not in results or not isinstance(results[result], dict):
+                continue
+            for key in ('plot', 'text'):
+                if key not in results[result]:
+                    continue
+                es = results[result][key]
+                if es not in self.elementsets:
+                    print('\n\tERROR:\n\tSolution '+sol+' '+result+' '+key+' references undefined elementset '+str(es)+'.')
+                    exceeded = True
+                    continue
+                n = len(self.elementsets[es])
+                if n > HISTORY_ELEMENT_CAP:
+                    print('\n\tERROR:')
+                    print('\tSolution '+sol+' '+result+' '+key+' elementset '+str(es)+' has '+str(n)+' elements.')
+                    print('\tMaximum is '+str(HISTORY_ELEMENT_CAP)+' elements for ModalDynamic / SteadyState.')
+                    exceeded = True
+        return exceeded
+
+
+    def readInput(self,inputfile, validate=True, import_eigensols=True):
         '''
     Read nodes, materials, element sections,
     elements, boundary conditions, loads and
-    solutions into the FEModel object
+    solutions into the FEModel object.
+
+    validate=False skips the post-parse reality checks (used when
+    loading an EIGENSOL donor for model merge).
+    import_eigensols=False disables nested EIGENSOL imports.
     '''
         try:
             fobj = open(inputfile, 'r')
 
         except OSError as e:
             print('\n\n  *** ERROR!!!', e)
+            return True
 
         else:
             current_solution = ''
             current_results = ''
             input_error = False
             line_number = 1
-            base_dir = os.path.dirname(os.path.abspath(inputfile))
-            skip_solution_block = False
 
             for eachLine in fobj:
 
-                line = [x.strip() for x in eachLine.split(',')]
-                if skip_solutions and skip_solution_block:
-                    if line and line[0] in _MODEL_LINE_KEYWORDS:
-                        skip_solution_block = False
-                    else:
-                        line_number += 1
-                        continue
+                # Strip inline comments (full-line # comments still handled below)
+                code = eachLine.split('#', 1)[0]
+                line = [x.strip() for x in code.split(',')]
                 if line[0] == '':
                     pass
-                elif(line[0][0] == '#'):
+                elif(eachLine.lstrip()[:1] == '#'):
                     pass
-                elif line[0] == 'INCLUDE':
-                    if len(line) < 2 or not line[1].strip():
-                        print('\n\tERROR: (line number '+str(line_number)+')')
-                        print('\tINCLUDE requires a file path.')
-                        input_error = True
-                        break
-                    inc_ref = ','.join(line[1:]).strip()
-                    if self._merge_include(inc_ref, base_dir):
-                        input_error = True
-                        break
                 elif(line[0] == 'NODE'):
                     self.nodes[int(line[1])] = {'coord':[float(x) for x in line[2:]]}
 
                 elif(line[0] == 'SET_NODES'):
-                    try:
-                        set_id = parse_set_id(line[1])
-                    except ValueError:
-                        print('\n\tERROR: (line number '+str(line_number)+')')
-                        print('\tInvalid SET_NODES id:', line[1])
-                        input_error = True
-                        break
-                    self.nodesets[set_id] = expand_id_ranges(line[2:])
+                    tmpNodeSet = []
+                    for n in line[2:]:
+                        if '-' not in n:
+                            tmpNodeSet.append(int(n))
+                        else:
+                            r_n = n.split('-')
+                            for n_i in range(int(r_n[0]),int(r_n[1])):
+                                tmpNodeSet.append(n_i)
+                            tmpNodeSet.append(int(r_n[1]))
+                    self.nodesets[int(line[1])] = tmpNodeSet
 
                 elif(line[0] == 'MATERIAL'):
                     self.materials[line[2]] = {'type':line[1],'properties': {}}
@@ -765,7 +293,7 @@ is accessible to the FEModel object.
                                 break
                         else:
                             self.sections[line[2]]['properties']['planestrain'] = False
-                    elif self.sections[line[2]]['type'] == 'PlateSect':
+                    elif self.sections[line[2]]['type'] in ['PlateSect', 'ShellSect']:
                         self.sections[line[2]]['properties']['thickness'] = float(line[4])
                     elif self.sections[line[2]]['type'] == 'RodSect':
                         self.sections[line[2]]['properties']['area'] = float(line[4])
@@ -778,10 +306,12 @@ is accessible to the FEModel object.
                         pass
                     elif self.sections[line[2]]['type'] == 'MassSect':
                         self.sections[line[2]]['material'] = None
-                        self.sections[line[2]]['properties']['m'] = float(line[3])
-                        self.sections[line[2]]['properties']['m_rx'] = float(line[4])
-                        self.sections[line[2]]['properties']['m_ry'] = float(line[5])
-                        self.sections[line[2]]['properties']['m_rz'] = float(line[6])
+                        self.sections[line[2]]['properties']['m_x'] = float(line[3])
+                        self.sections[line[2]]['properties']['m_y'] = float(line[4])
+                        self.sections[line[2]]['properties']['m_z'] = float(line[5])
+                        self.sections[line[2]]['properties']['m_rx'] = float(line[6])
+                        self.sections[line[2]]['properties']['m_ry'] = float(line[7])
+                        self.sections[line[2]]['properties']['m_rz'] = float(line[8])
                     else:
                         print('\n\tERROR: (line number '+str(line_number)+')')
                         print('\tUnknown SECTION type: ', line[1])
@@ -852,7 +382,8 @@ is accessible to the FEModel object.
                                                    'section': line[3],
                                                    'nodes': [int(x) for x in line[4:]]}
                     if line[1] in ['MASS1N', 'MASS1N2D', 'ROD2N', 'ROD2N2D', 'BEAM2N', 'BEAM2N2D', 'TRI3N',
-                                   'TRI6N', 'QUAD4N', 'QUAD8N', 'TET4N', 'TET10N', 'HEX8N', 'HEX20N']:
+                                   'TRI6N', 'QUAD4N', 'QUAD8N', 'TET4N', 'TET10N', 'HEX8N', 'HEX20N',
+                                   'SHELL3N', 'SHELL4N', 'SHELL6N', 'SHELL8N']:
                         pass
                     else:
                         print('\n\tERROR: (line number '+str(line_number)+')')
@@ -861,33 +392,35 @@ is accessible to the FEModel object.
                         break
 
                 elif(line[0] == 'SET_ELEMENTS'):
-                    try:
-                        set_id = parse_set_id(line[1])
-                    except ValueError:
-                        print('\n\tERROR: (line number '+str(line_number)+')')
-                        print('\tInvalid SET_ELEMENTS id:', line[1])
-                        input_error = True
-                        break
-                    self.elementsets[set_id] = expand_id_ranges(line[2:])
+                    tmpElmSet = []
+                    for n in line[2:]:
+                        if '-' not in n:
+                            tmpElmSet.append(int(n))
+                        else:
+                            r_n = n.split('-')
+                            for n_i in range(int(r_n[0]),int(r_n[1])):
+                                tmpElmSet.append(n_i)
+                            tmpElmSet.append(int(r_n[1]))
+                    self.elementsets[int(line[1])] = tmpElmSet
 
                 elif(line[0] == 'LOAD'):
                     self.loads[line[2]] = {'type': line[1],
                                            'vector': [float(x) for x in line[5:]]}
                     if self.loads[line[2]]['type'] == 'Gravity':
                         self.loads[line[2]]['acceleration'] = float(line[4])
-                        self.loads[line[2]]['elementset'] = parse_set_id(line[3])
+                        self.loads[line[2]]['elementset'] = int(line[3])
                     elif self.loads[line[2]]['type'] in ['ForceConcentrated', 'Force', 'ForceDynamic', 'Acceleration']:
                         self.loads[line[2]]['force'] = float(line[4])
-                        self.loads[line[2]]['nodeset'] = parse_set_id(line[3])
+                        self.loads[line[2]]['nodeset'] = int(line[3])
                     elif self.loads[line[2]]['type'] == 'Torque':
                         self.loads[line[2]]['torque'] = float(line[4])
-                        self.loads[line[2]]['nodeset'] = parse_set_id(line[3])
+                        self.loads[line[2]]['nodeset'] = int(line[3])
                     elif self.loads[line[2]]['type'] == 'Pressure':
                         self.loads[line[2]]['pressure'] = float(line[4])
-                        self.loads[line[2]]['nodeset'] = parse_set_id(line[3])
+                        self.loads[line[2]]['nodeset'] = int(line[3])
                     elif self.loads[line[2]]['type'] == 'ForceDistributed':
                         self.loads[line[2]]['force'] = float(line[4])
-                        self.loads[line[2]]['elementset'] = parse_set_id(line[3])
+                        self.loads[line[2]]['elementset'] = int(line[3])
                     else:
                         print('\n\tERROR: (line number '+str(line_number)+')')
                         print('\tUnknown LOAD type: ', line[1])
@@ -896,7 +429,7 @@ is accessible to the FEModel object.
 
                 elif(line[0] == 'BOUNDARY'):
                     self.boundaries[line[2]] = {'type': line[1],
-                                                'nodeset': parse_set_id(line[3]),
+                                                'nodeset': int(line[3]),
                                                 'value': float(line[4]),
                                                 'DOFs': [int(x) for x in line[5:]]}
                     if line[1] in ['Displacement']:
@@ -909,19 +442,11 @@ is accessible to the FEModel object.
 
                 elif(line[0] == 'CONSTRAINT'):
                     self.constraints[line[2]] = {'type': line[1],
-                                                 'nodeset1': parse_set_id(line[3]),
-                                                 'nodeset2': parse_set_id(line[4])}
+                                                 'nodeset1': int(line[3]),
+                                                 'nodeset2': int(line[4])}
                     if line[1] == 'TouchLock':
                         self.constraints[line[2]]['tolerance'] = float(line[5])
-                        method = 'lagrange'
-                        dof_start = 6
-                        if len(line) > 6:
-                            token = str(line[6]).strip().lower()
-                            if token in ('lagrange', 'penalty'):
-                                method = token
-                                dof_start = 7
-                        self.constraints[line[2]]['method'] = method
-                        self.constraints[line[2]]['DOFs'] = [int(x) for x in line[dof_start:]]
+                        self.constraints[line[2]]['DOFs'] = [int(x) for x in line[6:]]
                     else:
                         self.constraints[line[2]]['DOFs'] = [int(x) for x in line[6:]]
                     if line[1] in ['NodeLock', 'TouchLock']:
@@ -966,27 +491,137 @@ is accessible to the FEModel object.
                         break
 
                 elif(line[0] == 'SOLUTION'):
-                    if skip_solutions:
-                        skip_solution_block = True
-                        line_number += 1
-                        continue
                     self.solutions[line[1]] = {'type':line[2],
                                                'meshes': {},
                                                'constraints': [],
                                                'loads': [],
                                                'boundaries': [],
                                                'dampings': [],
-                                               'modes_source': None,
-                                               'results': {} }
+                                               'results': {},
+                                               'eigensol': None,
+                                               'initial': [],
+                                               'frequency': None }
                     current_solution = line[1]
                     self.meshes[current_solution] = 'all'
-                    if line[2] in ['Static', 'StaticPlastic', 'Eigenmodes', 'ModalDynamic']:
+                    if line[2] in ['Static', 'StaticPlastic', 'Eigenmodes', 'ModalDynamic', 'SteadyState']:
                         pass
                     else:
                         print('\n\tERROR: (line number '+str(line_number)+')')
                         print('\tUnknown SOLUTION type: ', line[2])
                         input_error = True
                         break
+
+                elif(line[0] == 'EIGENSOL'):
+                    if current_solution == '':
+                        print('\n\tERROR: (line number '+str(line_number)+')')
+                        print('\tEIGENSOL needs to be specified AFTER the SOLUTION it belongs to!')
+                        input_error = True
+                        break
+                    elif self.solutions[current_solution]['type'] not in ['ModalDynamic', 'SteadyState']:
+                        print('\n\tERROR: (line number '+str(line_number)+')')
+                        print('\tEIGENSOL is only valid for ModalDynamic or SteadyState solutions.')
+                        input_error = True
+                        break
+                    else:
+                        self.solutions[current_solution]['eigensol'] = line[1]
+
+                elif(line[0] == 'FREQUENCY'):
+                    if current_solution == '':
+                        print('\n\tERROR: (line number '+str(line_number)+')')
+                        print('\tFREQUENCY needs to be specified AFTER the SOLUTION it belongs to!')
+                        input_error = True
+                        break
+                    elif self.solutions[current_solution]['type'] != 'SteadyState':
+                        print('\n\tERROR: (line number '+str(line_number)+')')
+                        print('\tFREQUENCY is only valid for SteadyState solutions.')
+                        input_error = True
+                        break
+                    elif len(line) < 3:
+                        print('\n\tERROR: (line number '+str(line_number)+')')
+                        print('\tFREQUENCY syntax: FREQUENCY, <fmin>, <fmax> [, <n_points>, <bias>]')
+                        print('\tDefaults: n_points=20, bias=3.  (Hz)')
+                        input_error = True
+                        break
+                    else:
+                        try:
+                            fmin = float(line[1])
+                            fmax = float(line[2])
+                        except ValueError:
+                            print('\n\tERROR: (line number '+str(line_number)+')')
+                            print('\tFREQUENCY fmin and fmax must be numbers.')
+                            input_error = True
+                            break
+                        n_points = 20
+                        bias = 3.0
+                        if len(line) > 3 and line[3] not in ('', 'pass'):
+                            try:
+                                n_raw = float(line[3])
+                            except ValueError:
+                                print('\n\tERROR: (line number '+str(line_number)+')')
+                                print('\tFREQUENCY n_points must be an integer (default 20).')
+                                input_error = True
+                                break
+                            if abs(n_raw - round(n_raw)) > 1e-9:
+                                print('\n\tERROR: (line number '+str(line_number)+')')
+                                print('\tFREQUENCY third value is number of datapoints, not df.')
+                                print('\tUse: FREQUENCY, <fmin>, <fmax>, <n_points>, <bias>')
+                                print('\tExample: FREQUENCY, 10.0, 2000.0, 40, 3')
+                                input_error = True
+                                break
+                            n_points = int(round(n_raw))
+                        if len(line) > 4 and line[4] not in ('', 'pass'):
+                            try:
+                                bias = float(line[4])
+                            except ValueError:
+                                print('\n\tERROR: (line number '+str(line_number)+')')
+                                print('\tFREQUENCY bias must be a number (default 3).')
+                                input_error = True
+                                break
+                        self.solutions[current_solution]['frequency'] = {
+                            'fmin': fmin, 'fmax': fmax,
+                            'n': n_points, 'bias': bias,
+                        }
+
+                elif(line[0] == 'INITIAL'):
+                    if current_solution == '':
+                        print('\n\tERROR: (line number '+str(line_number)+')')
+                        print('\tINITIAL needs to be specified AFTER the SOLUTION it belongs to!')
+                        input_error = True
+                        break
+                    elif self.solutions[current_solution]['type'] != 'ModalDynamic':
+                        print('\n\tERROR: (line number '+str(line_number)+')')
+                        print('\tINITIAL is only valid for ModalDynamic solutions.')
+                        input_error = True
+                        break
+                    elif len(line) < 5:
+                        print('\n\tERROR: (line number '+str(line_number)+')')
+                        print('\tINITIAL syntax: INITIAL, Displacement|Velocity, <nodeset>, <ux>, <uy>, <uz> [, <rx>, <ry>, <rz>]')
+                        input_error = True
+                        break
+                    elif line[1] not in ['Displacement', 'Velocity']:
+                        print('\n\tERROR: (line number '+str(line_number)+')')
+                        print('\tUnknown INITIAL type: ', line[1])
+                        input_error = True
+                        break
+                    else:
+                        try:
+                            nodeset = int(line[2])
+                            values = [float(x) for x in line[3:]]
+                        except ValueError:
+                            print('\n\tERROR: (line number '+str(line_number)+')')
+                            print('\tINITIAL nodeset must be int and components floats.')
+                            input_error = True
+                            break
+                        if len(values) < 3 or len(values) > 6:
+                            print('\n\tERROR: (line number '+str(line_number)+')')
+                            print('\tINITIAL requires 3 to 6 component values.')
+                            input_error = True
+                            break
+                        self.solutions[current_solution]['initial'].append({
+                            'type': line[1],
+                            'nodeset': nodeset,
+                            'values': values,
+                        })
 
                 elif(line[0] == 'MESHES'):
                     if current_solution == '':
@@ -995,9 +630,8 @@ is accessible to the FEModel object.
                         input_error = True
                         break
                     else:
-                        mesh_refs = [parse_set_id(x) for x in line[1:]]
-                        self.solutions[current_solution]['meshes'] = mesh_refs
-                        self.meshes[current_solution] = mesh_refs
+                        self.solutions[current_solution]['meshes'] = [int(x) for x in line[1:]]
+                        self.meshes[current_solution] = [int(x) for x in line[1:]]
 
                 elif(line[0] == 'CONSTRAINTS'):
                     if current_solution == '':
@@ -1035,19 +669,6 @@ is accessible to the FEModel object.
                     else:
                         self.solutions[current_solution]['dampings'].append(line[1])
 
-                elif(line[0] == 'MODES'):
-                    if current_solution == '':
-                        print('\n\tERROR: (line number '+str(line_number)+')')
-                        print('\tMODES need to be specified AFTER the SOLUTION they are used in!')
-                        input_error = True
-                        break
-                    else:
-                        if len(line) >= 3 and line[1].lower() == 'file':
-                            self.solutions[current_solution]['modes_source'] = [
-                                'file', ' '.join(line[2:]).strip()]
-                        else:
-                            self.solutions[current_solution]['modes_source'] = line[1]
-
                 elif(line[0] == 'RESULTS'):
                     if current_solution == '':
                         print('\n\tERROR: (line number '+str(line_number)+')')
@@ -1065,7 +686,18 @@ is accessible to the FEModel object.
                         input_error = True
                         break
                     else:
-                        self._merge_result_spec(current_solution, 'displacement', line)
+                        line += ['pass', 'pass']
+                        if 'plot' in line:
+                            self.solutions[current_solution]['results']['displacement'] = \
+                                        {'plot': int(line[line.index('plot')+1])}
+                            if line[line.index('plot')+2].isdigit():
+                                self.solutions[current_solution]['results']['displacement']['result DOF'] = int(line[line.index('plot')+2])
+                        if 'text' in line:
+                            if 'plot' not in line:
+                                self.solutions[current_solution]['results']['displacement'] = {}
+                            self.solutions[current_solution]['results']['displacement']['text'] = int(line[line.index('text')+1])
+                            if line[line.index('text')+2].isdigit():
+                                self.solutions[current_solution]['results']['displacement']['result DOF'] = int(line[line.index('text')+2])
 
                 elif(line[0] == 'ACCELERATION'):
                     if current_results == '':
@@ -1074,16 +706,25 @@ is accessible to the FEModel object.
                         input_error = True
                         break
                     else:
-                        self._merge_result_spec(current_solution, 'acceleration', line)
+                        line += ['pass', 'pass']
+                        if 'plot' in line:
+                            self.solutions[current_solution]['results']['acceleration'] = \
+                                        {'plot': int(line[line.index('plot')+1])}
+                            if line[line.index('plot')+2].isdigit():
+                                self.solutions[current_solution]['results']['acceleration']['result DOF'] = int(line[line.index('plot')+2])
+                        if 'text' in line:
+                            if 'plot' not in line:
+                                self.solutions[current_solution]['results']['acceleration'] = {}
+                            self.solutions[current_solution]['results']['acceleration']['text'] = int(line[line.index('text')+1])
+                            if line[line.index('text')+2].isdigit():
+                                self.solutions[current_solution]['results']['acceleration']['result DOF'] = int(line[line.index('text')+2])
 
                 elif(line[0] == 'FRF_ACCEL'):
-                    if current_results == '':
-                        print('\n\tERROR: (line number '+str(line_number)+')')
-                        print('\tFRF_ACCEL needs to be specified AFTER the RESULTS they are from!')
-                        input_error = True
-                        break
-                    else:
-                        self._merge_result_spec(current_solution, 'frf_accel', line)
+                    print('\n\tERROR: (line number '+str(line_number)+')')
+                    print('\tFRF_ACCEL is no longer supported.')
+                    print('\tUse ACCELERATION for node acceleration (time history or FRF).')
+                    input_error = True
+                    break
 
                 elif(line[0] == 'SRS_ACCEL'):
                     if current_results == '':
@@ -1092,7 +733,18 @@ is accessible to the FEModel object.
                         input_error = True
                         break
                     else:
-                        self._merge_result_spec(current_solution, 'srs_accel', line)
+                        line += ['pass', 'pass']
+                        if 'plot' in line:
+                            self.solutions[current_solution]['results']['srs_accel'] = \
+                                        {'plot': int(line[line.index('plot')+1])}
+                            if line[line.index('plot')+2].isdigit():
+                                self.solutions[current_solution]['results']['srs_accel']['result DOF'] = int(line[line.index('plot')+2])
+                        if 'text' in line:
+                            if 'plot' not in line:
+                                self.solutions[current_solution]['results']['srs_accel'] = {}
+                            self.solutions[current_solution]['results']['srs_accel']['text'] = int(line[line.index('text')+1])
+                            if line[line.index('text')+2].isdigit():
+                                self.solutions[current_solution]['results']['srs_accel']['result DOF'] = int(line[line.index('text')+2])
 
                 elif(line[0] == 'VELOCITY'):
                     if current_results == '':
@@ -1101,7 +753,18 @@ is accessible to the FEModel object.
                         input_error = True
                         break
                     else:
-                        self._merge_result_spec(current_solution, 'velocity', line)
+                        line += ['pass', 'pass']
+                        if 'plot' in line:
+                            self.solutions[current_solution]['results']['velocity'] = \
+                                        {'plot': int(line[line.index('plot')+1])}
+                            if line[line.index('plot')+2].isdigit():
+                                self.solutions[current_solution]['results']['velocity']['result DOF'] = int(line[line.index('plot')+2])
+                        if 'text' in line:
+                            if 'plot' not in line:
+                                self.solutions[current_solution]['results']['velocity'] = {}
+                            self.solutions[current_solution]['results']['velocity']['text'] = int(line[line.index('text')+1])
+                            if line[line.index('text')+2].isdigit():
+                                self.solutions[current_solution]['results']['velocity']['result DOF'] = int(line[line.index('text')+2])
 
                 elif(line[0] == 'NODEFORCE'):
                     if current_results == '':
@@ -1110,7 +773,18 @@ is accessible to the FEModel object.
                         input_error = True
                         break
                     else:
-                        self._merge_result_spec(current_solution, 'nodeforce', line)
+                        line += ['pass', 'pass']
+                        if 'plot' in line:
+                            self.solutions[current_solution]['results']['nodeforce'] = \
+                                        {'plot': int(line[line.index('plot')+1])}
+                            if line[line.index('plot')+2].isdigit():
+                                self.solutions[current_solution]['results']['nodeforce']['result DOF'] = int(line[line.index('plot')+2])
+                        if 'text' in line:
+                            if 'plot' not in line:
+                                self.solutions[current_solution]['results']['nodeforce'] = {}
+                            self.solutions[current_solution]['results']['nodeforce']['text'] = int(line[line.index('text')+1])
+                            if line[line.index('text')+2].isdigit():
+                                self.solutions[current_solution]['results']['nodeforce']['result DOF'] = int(line[line.index('text')+2])
 
                 elif(line[0] == 'ELEMENTFORCE'):
                     if current_results == '':
@@ -1119,7 +793,19 @@ is accessible to the FEModel object.
                         input_error = True
                         break
                     else:
-                        self._merge_result_spec(current_solution, 'elementforce', line)
+                        line += ['pass', 'pass']
+                        if 'plot' in line:
+                            self.solutions[current_solution]['results']['elementforce'] = \
+                                        {'plot': int(line[line.index('plot')+1])}
+                            if line[line.index('plot')+2].isdigit():
+                                self.solutions[current_solution]['results']['elementforce']['result DOF'] = int(line[line.index('plot')+2])
+                        if 'text' in line:
+                            if 'plot' not in line:
+                                self.solutions[current_solution]['results']['elementforce'] = {}
+                            self.solutions[current_solution]['results']['elementforce']['text'] = int(line[line.index('text')+1])
+                            if line[line.index('text')+2].isdigit():
+                                self.solutions[current_solution]['results']['elementforce']['result DOF'] = int(line[line.index('text')+2])
+
 
                 elif(line[0] == 'STRESS'):
                     if current_results == '':
@@ -1128,7 +814,18 @@ is accessible to the FEModel object.
                         input_error = True
                         break
                     else:
-                        self._merge_result_spec(current_solution, 'stress', line)
+                        line += ['pass', 'pass']
+                        if 'plot' in line:
+                            self.solutions[current_solution]['results']['stress'] = \
+                                        {'plot': int(line[line.index('plot')+1])}
+                            if line[line.index('plot')+2].isdigit():
+                                self.solutions[current_solution]['results']['stress']['result DOF'] = int(line[line.index('plot')+2])
+                        if 'text' in line:
+                            if 'plot' not in line:
+                                self.solutions[current_solution]['results']['stress'] = {}
+                            self.solutions[current_solution]['results']['stress']['text'] = int(line[line.index('text')+1])
+                            if line[line.index('text')+2].isdigit():
+                                self.solutions[current_solution]['results']['stress']['result DOF'] = int(line[line.index('text')+2])
 
                 elif(line[0] == 'STRAIN'):
                     if current_results == '':
@@ -1137,7 +834,18 @@ is accessible to the FEModel object.
                         input_error = True
                         break
                     else:
-                        self._merge_result_spec(current_solution, 'strain', line)
+                        line += ['pass', 'pass']
+                        if 'plot' in line:
+                            self.solutions[current_solution]['results']['strain'] = \
+                                        {'plot': int(line[line.index('plot')+1])}
+                            if line[line.index('plot')+2].isdigit():
+                                self.solutions[current_solution]['results']['strain']['result DOF'] = int(line[line.index('plot')+2])
+                        if 'text' in line:
+                            if 'plot' not in line:
+                                self.solutions[current_solution]['results']['strain'] = {}
+                            self.solutions[current_solution]['results']['strain']['text'] = int(line[line.index('text')+1])
+                            if line[line.index('text')+2].isdigit():
+                                self.solutions[current_solution]['results']['strain']['result DOF'] = int(line[line.index('text')+2])
 
                 elif(line[0] == 'MODESHAPES'):
                     if current_results == '':
@@ -1166,10 +874,16 @@ is accessible to the FEModel object.
 
 
 
+            # Import mesh/BC/etc. from EIGENSOL *.sol before validation
+            if import_eigensols and not input_error:
+                if not self._importEigensolModels():
+                    input_error = True
 
             # reality check for sol-file
         # ---------------------------------
-
+            if not validate:
+                fobj.close()
+                return input_error
 
             # check that there are nodes
             if len(self.nodes) == 0:
@@ -1204,19 +918,19 @@ is accessible to the FEModel object.
                     if len(self.elements[element]['nodes']) != 2:
                         print('\n\tERROR:\n\tElement '+str(element)+' does not have the right number of nodes.')
                         input_error = True
-                elif self.elements[element]['type'] == 'TRI3N':
+                elif self.elements[element]['type'] in ['TRI3N', 'SHELL3N']:
                     if len(self.elements[element]['nodes']) != 3:
                         print('\n\tERROR:\n\tElement '+str(element)+' does not have the right number of nodes.')
                         input_error = True
-                elif self.elements[element]['type'] == 'TRI6N':
+                elif self.elements[element]['type'] in ['TRI6N', 'SHELL6N']:
                     if len(self.elements[element]['nodes']) != 6:
                         print('\n\tERROR:\n\tElement '+str(element)+' does not have the right number of nodes.')
                         input_error = True
-                elif self.elements[element]['type'] == 'QUAD4N':
+                elif self.elements[element]['type'] in ['QUAD4N', 'SHELL4N']:
                     if len(self.elements[element]['nodes']) != 4:
                         print('\n\tERROR:\n\tElement '+str(element)+' does not have the right number of nodes.')
                         input_error = True
-                elif self.elements[element]['type'] == 'QUAD8N':
+                elif self.elements[element]['type'] in ['QUAD8N', 'SHELL8N']:
                     if len(self.elements[element]['nodes']) != 8:
                         print('\n\tERROR:\n\tElement '+str(element)+' does not have the right number of nodes.')
                         input_error = True
@@ -1353,10 +1067,8 @@ is accessible to the FEModel object.
                     # check that results requested are
                     # supported for solution type
                     for result in self.solutions[sol]['results']:
-                        if result not in [
-                                'displacement', 'velocity', 'acceleration',
-                                'frf_accel', 'srs_accel', 'modeshapes',
-                                'stress', 'strain']:
+                        if result not in ['displacement', 'velocity', 'acceleration',
+                                          'stress', 'strain', 'srs_accel', 'modeshapes']:
                             print('\n\tERROR:\n\t'+result+' not supported for solution type '+self.solutions[sol]['type'])
                             input_error = True
 
@@ -1373,12 +1085,61 @@ is accessible to the FEModel object.
                             else:
                                 pass
 
+                    if self._historyResultCapsExceeded(sol):
+                        input_error = True
+
                     # check if specified loads are
                     # applicable to solution type
                     for load in self.solutions[sol]['loads']:
                         if self.loads[load]['type'] not in ['ForceDynamic', 'Acceleration']:
                             print('\n\tERROR:\n\tSolution '+sol+' has loads that can not be used in ModalDynamic solution.')
                             input_error = True
+
+                    # INITIAL nodesets must exist
+                    for ic in self.solutions[sol].get('initial', []):
+                        if ic['nodeset'] not in self.nodesets:
+                            print('\n\tERROR:\n\tSolution '+sol+' INITIAL references undefined nodeset '+str(ic['nodeset'])+'.')
+                            input_error = True
+
+                    # Note: modes source (prior Eigenmodes in same file, or EIGENSOL)
+                    # is validated at runtime in solFEM.py
+
+                elif self.solutions[sol]['type'] in ['SteadyState']:
+                    for result in self.solutions[sol]['results']:
+                        if result not in ['displacement', 'velocity', 'acceleration',
+                                          'stress', 'strain', 'modeshapes']:
+                            print('\n\tERROR:\n\t'+result+' not supported for solution type '+self.solutions[sol]['type'])
+                            input_error = True
+                    else:
+                        for boundary in self.solutions[sol]['boundaries']:
+                            if boundary not in self.boundaries:
+                                print('\n\tERROR:\n\tSolution '+sol+' has boundary conditions that are not defined.')
+                                input_error = True
+                            elif self.boundaries[boundary]['nodeset'] not in self.nodesets:
+                                print('\n\tERROR:\n\tBoundary '+boundary+' has nodeset that is not defined.')
+                                input_error = True
+
+                    if self._historyResultCapsExceeded(sol):
+                        input_error = True
+
+                    for load in self.solutions[sol]['loads']:
+                        if load not in self.loads:
+                            print('\n\tERROR:\n\tSolution '+sol+' has loads that are not defined.')
+                            input_error = True
+                        elif self.loads[load]['type'] not in ['Force', 'ForceConcentrated', 'Torque', 'Acceleration']:
+                            print('\n\tERROR:\n\tSolution '+sol+' has loads that can not be used in SteadyState solution.')
+                            input_error = True
+
+                    if not self.solutions[sol].get('frequency'):
+                        print('\n\tERROR:\n\tSteadyState solution '+sol+' requires FREQUENCY, fmin, fmax [, n, bias].')
+                        input_error = True
+
+                    if len(self.solutions[sol].get('dampings', [])) == 0:
+                        print('\n\tWARNING:\n\tSteadyState solution '+sol+' has no DAMPINGS (zeta=0).')
+
+                    if 'modeshapes' not in self.solutions[sol]['results']:
+                        print('\n\tERROR:\n\tSteadyState solution '+sol+' requires MODESHAPES.')
+                        input_error = True
 
                 else:
                     pass
@@ -1396,6 +1157,5 @@ is accessible to the FEModel object.
 
 
 
-if __name__ == '__main__':
-    stpf = StepFileData('test_part3_AP214.step')
-        
+
+
