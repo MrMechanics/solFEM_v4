@@ -86,6 +86,7 @@ is an OpenGL widget running inside this framework.
         self.new_node_movement = {}
         self.new_elements = {}
         self.new_point_mass = {}
+        self.new_superelement = {}
         self.new_extrusion = {}
         self.new_conversion = {}
         self.new_orientation = {}
@@ -247,8 +248,16 @@ is an OpenGL widget running inside this framework.
         selectfaces.setStatusTip('Select faces')
         selectfaces.triggered.connect(self.selectFaces)
 
+        selectvertices = QtWidgets.QAction(QtGui.QIcon('../Icons/icon_select_nodes.png'),'Select Vertices', self)
+        selectvertices.setStatusTip('Select vertices on STEP geometry')
+        selectvertices.triggered.connect(self.selectVertices)
+
+        selectvolumes = QtWidgets.QAction(QtGui.QIcon('../Icons/icon_select_elements.png'),'Select Volumes', self)
+        selectvolumes.setStatusTip('Select STEP parts (volumes)')
+        selectvolumes.triggered.connect(self.selectVolumes)
+
         seedlines = QtWidgets.QAction(QtGui.QIcon('../Icons/icon_seed_lines.png'),'Seed Lines', self)
-        seedlines.setStatusTip('Seed lines')
+        seedlines.setStatusTip('Seed selected lines, vertices or faces with an element size')
         seedlines.triggered.connect(self.seedLines)
 
         seedgeometry = QtWidgets.QAction(QtGui.QIcon('../Icons/icon_seed_geometry.png'),'Seed Geometry', self)
@@ -256,11 +265,11 @@ is an OpenGL widget running inside this framework.
         seedgeometry.triggered.connect(self.seedGeometry)
 
         meshfaces = QtWidgets.QAction(QtGui.QIcon('../Icons/icon_mesh_face.png'),'Mesh Faces', self)
-        meshfaces.setStatusTip('Mesh faces')
+        meshfaces.setStatusTip('Seed selected STEP faces with an element size')
         meshfaces.triggered.connect(self.meshFaces)
 
         meshgeometry = QtWidgets.QAction(QtGui.QIcon('../Icons/icon_mesh_geometry.png'),'Mesh Geometry', self)
-        meshgeometry.setStatusTip('Mesh geometry')
+        meshgeometry.setStatusTip('Mesh selected STEP parts with Gmsh')
         meshgeometry.triggered.connect(self.meshGeometry)
 
         delete = QtWidgets.QAction(QtGui.QIcon('../Icons/icon_delete.png'),'Delete', self)
@@ -352,6 +361,13 @@ is an OpenGL widget running inside this framework.
         meshlines.triggered.connect(self.meshLinesView)
         self.meshLinesAction = meshlines
 
+        superelementsview = QtWidgets.QAction(QtGui.QIcon('../Icons/icon_shaded.png'), 'Superelements', self)
+        superelementsview.setCheckable(True)
+        superelementsview.setChecked(False)
+        superelementsview.setStatusTip('Show only superelements. Play animates one cycle at the strongest response.')
+        superelementsview.triggered.connect(self.superelementsView)
+        self.superelementsAction = superelementsview
+
         shaded = QtWidgets.QAction(QtGui.QIcon('../Icons/icon_shaded.png'),'Shaded', self)
         shaded.setShortcut('S')
         shaded.setStatusTip('Change view to shaded mode')
@@ -422,6 +438,10 @@ is an OpenGL widget running inside this framework.
         pointmass = QtWidgets.QAction(QtGui.QIcon('../Icons/icon_new_point_mass.png'),'Create Point Mass', self)
         pointmass.setStatusTip('Create a new point mass element')
         pointmass.triggered.connect(self.createPointMass)
+
+        superelement = QtWidgets.QAction(QtGui.QIcon('../Icons/icon_create_elementset.png'),'Create Superelement', self)
+        superelement.setStatusTip('Define a Craig-Bampton superelement from an elementset and its external nodesets')
+        superelement.triggered.connect(self.createSuperelement)
 
         element = QtWidgets.QAction(QtGui.QIcon('../Icons/icon_new_elements.png'),'Create Elements', self)
         element.setStatusTip('Create new elements')
@@ -531,6 +551,10 @@ is an OpenGL widget running inside this framework.
         steadystate = QtWidgets.QAction(QtGui.QIcon('../Icons/icon_modal_dynamic.png'),'Steady State FRF', self)
         steadystate.setStatusTip('Steady-state modal FRF solver')
         steadystate.triggered.connect(self.solveSteadyState)
+
+        jointharmonic = QtWidgets.QAction(QtGui.QIcon('../Icons/icon_modal_dynamic.png'),'Joint Harmonic', self)
+        jointharmonic.setStatusTip('Bolted-joint harmonic balance with unilateral contact')
+        jointharmonic.triggered.connect(self.solveJointHarmonic)
 
         plastic = QtWidgets.QAction(QtGui.QIcon('../Icons/icon_static_plastic.png'),'Static Plastic', self)
         plastic.setStatusTip('Static Plastic solver')
@@ -670,6 +694,8 @@ is an OpenGL widget running inside this framework.
         editMenu.addAction(selectelements)
         editMenu.addAction(selectlines)
         editMenu.addAction(selectfaces)
+        editMenu.addAction(selectvertices)
+        editMenu.addAction(selectvolumes)
         editMenu.addAction(edit)
         editMenu.addAction(delete)
         viewMenu = menubar.addMenu('&View')
@@ -685,6 +711,7 @@ is an OpenGL widget running inside this framework.
         anglesMenu.addAction(viewangled)
         viewMenu.addAction(wireframe)
         viewMenu.addAction(meshlines)
+        viewMenu.addAction(superelementsview)
         viewMenu.addAction(shaded)
         viewMenu.addAction(lighting)
         viewMenu.addAction(nodesview)
@@ -697,6 +724,8 @@ is an OpenGL widget running inside this framework.
         highlightMenu.addAction(highlightelementset)
         geometryMenu = menubar.addMenu('&Geometry')
         geometryMenu.addAction(geometryview)
+        geometryMenu.addAction(selectvertices)
+        geometryMenu.addAction(selectvolumes)
         geometryMenu.addAction(seedlines)
         geometryMenu.addAction(seedgeometry)
         geometryMenu.addAction(meshfaces)
@@ -715,6 +744,7 @@ is an OpenGL widget running inside this framework.
         nodeMenu.addAction(renumberNodes)
         elementMenu = meshMenu.addMenu('&Elements')
         elementMenu.addAction(element)
+        elementMenu.addAction(superelement)
         elementMenu.addAction(extrude)
         elementMenu.addAction(pointmass)
         elementMenu.addAction(insert)
@@ -741,6 +771,7 @@ is an OpenGL widget running inside this framework.
         solutionMenu.addAction(eigenmodes)
         solutionMenu.addAction(modal)
         solutionMenu.addAction(steadystate)
+        solutionMenu.addAction(jointharmonic)
         solutionMenu.addAction(plastic)
         solutionMenu.addAction(heattransfer)
         constraintsMenu = solverMenu.addMenu('&Constraints')
@@ -861,13 +892,12 @@ is an OpenGL widget running inside this framework.
         main_toolbar2.addSeparator()
         main_toolbar2.addAction(selectlines)
         main_toolbar2.addAction(selectfaces)
-        main_toolbar2.addAction(selectnodes)
-        main_toolbar2.addAction(selectelements)
+        main_toolbar2.addAction(selectvertices)
+        main_toolbar2.addAction(selectvolumes)
         main_toolbar2.addSeparator()
         main_toolbar2.addSeparator()
         main_toolbar2.addAction(centerview)
         main_toolbar2.addAction(wireframe)
-        main_toolbar2.addAction(meshlines)
         main_toolbar2.addSeparator()
         main_toolbar2.addSeparator()
         main_toolbar2.addAction(highlightnodeset)
@@ -893,7 +923,6 @@ is an OpenGL widget running inside this framework.
         main_toolbar2.addSeparator()
         main_toolbar2.addAction(eigenmodes)
         main_toolbar2.addAction(modal)
-        main_toolbar2.addAction(steadystate)
         main_toolbar2.addSeparator()
         main_toolbar2.addSeparator()
         main_toolbar2.addAction(displacement)
@@ -921,8 +950,8 @@ is an OpenGL widget running inside this framework.
         main_toolbar3.addSeparator()
         main_toolbar3.addAction(delete)
         main_toolbar3.addAction(edit)
-        main_toolbar3.addAction(empty3)
-        main_toolbar3.addAction(empty4)
+        main_toolbar3.addAction(selectnodes)
+        main_toolbar3.addAction(selectelements)
         main_toolbar3.addSeparator()
         main_toolbar3.addSeparator()
         main_toolbar3.addAction(origin)
@@ -937,6 +966,7 @@ is an OpenGL widget running inside this framework.
         main_toolbar3.addAction(seedgeometry)
         main_toolbar3.addAction(meshfaces)
         main_toolbar3.addAction(meshgeometry)
+        main_toolbar3.addAction(superelement)
         main_toolbar3.addAction(pointmass)
         main_toolbar3.addAction(beamorient)
         main_toolbar3.addAction(splitbeams)
@@ -951,7 +981,7 @@ is an OpenGL widget running inside this framework.
         main_toolbar3.addSeparator()
         main_toolbar3.addSeparator()
         main_toolbar3.addAction(heattransfer)
-        main_toolbar3.addAction(empty10)
+        main_toolbar3.addAction(steadystate)
         main_toolbar3.addSeparator()
         main_toolbar3.addSeparator()
         main_toolbar3.addAction(empty11)
@@ -962,7 +992,8 @@ is an OpenGL widget running inside this framework.
         main_toolbar3.addAction(dynamicload)
         main_toolbar3.addSeparator()
         main_toolbar3.addSeparator()
-        main_toolbar3.addAction(empty13)
+        main_toolbar3.addAction(meshlines)
+        main_toolbar3.addAction(superelementsview)
         main_toolbar3.addAction(empty14)
         main_toolbar3.addAction(empty15)
         main_toolbar3.addAction(empty16)
@@ -1208,6 +1239,7 @@ is an OpenGL widget running inside this framework.
                         QtWidgets.QMessageBox.Yes | QtWidgets.QMessageBox.No, QtWidgets.QMessageBox.No)
         if is_certain == QtWidgets.QMessageBox.Yes:
             self.model.clearModel()
+            self.current_savefile = 'None'
             self.refreshMeshTree()
             print('\n\tAll data now cleared from current session.\n')
         else:
@@ -1241,6 +1273,9 @@ is an OpenGL widget running inside this framework.
     built-in QFileDialog class. 
     '''
         filename = QtWidgets.QFileDialog.getOpenFileName(self, 'Open file', './')[0]
+        if not filename:
+            return
+        low = filename.lower()
         if filename[-4:] == '.out':
             print('\n\tImport mesh from *.out file not supported.')
             print('\tUse Open instead, and create an elementset')
@@ -1257,7 +1292,7 @@ is an OpenGL widget running inside this framework.
         elif filename[-4:] == '.dat':
             self.new_file_import['file'] = filename
             self.viewer.update()
-        elif (filename[-4:] == '.stp') or (filename[-5:] == '.step'):
+        elif low.endswith('.stp') or low.endswith('.step'):
             self.new_file_import['file'] = filename
             self.viewer.update()
         elif filename[-4:] == '.mdl':
@@ -1267,33 +1302,37 @@ is an OpenGL widget running inside this framework.
             print('\t*.sol, *.bdf')
             
 
+    def _writeModelFile(self, filename):
+        '''Write the current session to an .mdl file.'''
+        tmpmodel = Model(self)
+        del tmpmodel.gui
+        tmpmodel.nodesets = self.model.nodesets
+        tmpmodel.elementsets = self.model.elementsets
+        tmpmodel.materials = self.model.materials
+        tmpmodel.sections = self.model.sections
+        tmpmodel.meshes = self.model.meshes
+        tmpmodel.displayLists = self.model.displayLists
+        pickle.dump((tmpmodel,), open(filename, 'wb'))
+
+
     def saveFile(self):
         '''
     Save specified meshes, solutions, boundaries,
-    loads, elementsets and nodesets in a *.mesh 
-    file with the help of PyQt's built-in 
-    QFileDialog class. 
+    loads, elementsets and nodesets in a *.mdl
+    file with the help of PyQt's built-in
+    QFileDialog class.
     '''
-        filename = str(QtWidgets.QFileDialog.getSaveFileName(self, 'Save file', './')[0])
-        modelfile = ''
-        for i in range(len(filename)):
-            if filename[-i-1] == '/' or filename[-i-1] == '\\':
-                modelfile = str(filename[-i:-4])
-                break
-        if filename[-4:] == '.mdl':
-            self.current_savefile = filename
-            filename = filename[:-4]
-        if os.path.exists(filename+'.mdl'):
-            print('\n\tOverwriting model file '+modelfile+'.mdl\n')
-        tmpmodel = Model(self)
-        del tmpmodel.gui
-        tmpmodel.nodesets	  = self.model.nodesets
-        tmpmodel.elementsets  = self.model.elementsets
-        tmpmodel.materials 	  = self.model.materials
-        tmpmodel.sections 	  = self.model.sections
-        tmpmodel.meshes 	  = self.model.meshes
-        tmpmodel.displayLists = self.model.displayLists
-        pickle.dump((tmpmodel,), open(filename+'.mdl', 'wb'))
+        chosen = QtWidgets.QFileDialog.getSaveFileName(
+            self, 'Save file', './', 'Model (*.mdl)')[0]
+        if not chosen:
+            return
+        filename = str(chosen)
+        if not filename.lower().endswith('.mdl'):
+            filename += '.mdl'
+        if os.path.exists(filename):
+            print('\n\tOverwriting model file '+filename+'\n')
+        self.current_savefile = filename
+        self._writeModelFile(filename)
 
 
     def quickSaveFile(self):
@@ -1303,22 +1342,9 @@ is an OpenGL widget running inside this framework.
     call function: saveFile()
     '''
         filename = self.current_savefile
-        modelfile = ''
-        for i in range(len(filename)):
-            if filename[-i-1] == '/' or filename[-i-1] == '\\':
-                modelfile = str(filename[-i:-4])
-                break
-        if os.path.exists(filename):
-            print('\n\tOverwriting model file '+modelfile+'.mdl\n')
-            tmpmodel = Model(self)
-            del tmpmodel.gui
-            tmpmodel.nodesets	  = self.model.nodesets
-            tmpmodel.elementsets  = self.model.elementsets
-            tmpmodel.materials 	  = self.model.materials
-            tmpmodel.sections 	  = self.model.sections
-            tmpmodel.meshes 	  = self.model.meshes
-            tmpmodel.displayLists = self.model.displayLists
-            pickle.dump((tmpmodel,), open(modelfile+'.mdl', 'wb'))
+        if filename and filename != 'None' and os.path.isfile(filename):
+            print('\n\tOverwriting model file '+filename+'\n')
+            self._writeModelFile(filename)
         else:
             self.saveFile()
 
@@ -1451,6 +1477,7 @@ is an OpenGL widget running inside this framework.
                                        'Element(s)': ['Selected'],
                                        'Nodeset':	 [],
                                        'Elementset': [],
+                                       'Superelement': [],
                                        'Material':   [],
                                        'Section':    [],
                                        'Mesh':   	 [],
@@ -1462,6 +1489,9 @@ is an OpenGL widget running inside this framework.
                 deleteItem['choices'][1]['Nodeset'].append(str(nodeset))
             for elementset in self.model.elementsets.keys():
                 deleteItem['choices'][1]['Elementset'].append(str(elementset))
+            for mesh_obj in self.model.meshes.values():
+                for sid in sorted(getattr(mesh_obj, 'superelements', {}) or {}):
+                    deleteItem['choices'][1]['Superelement'].append(str(sid))
             for material in self.model.materials.keys():
                 deleteItem['choices'][1]['Material'].append(material)
             for section in self.model.sections.keys():
@@ -1544,6 +1574,7 @@ is an OpenGL widget running inside this framework.
                                    'Element(s)': ['Selected'],
                                    'Nodeset':	 [],
                                    'Elementset': [],
+                                   'Superelement': [],
                                    'Material':   [],
                                    'Section':    [],
                                    'Mesh':   	 [],
@@ -1554,6 +1585,9 @@ is an OpenGL widget running inside this framework.
             editItem['choices'][1]['Nodeset'].append(str(nodeset))
         for elementset in self.model.elementsets.keys():
             editItem['choices'][1]['Elementset'].append(str(elementset))
+        for mesh_obj in self.model.meshes.values():
+            for sid in sorted(getattr(mesh_obj, 'superelements', {}) or {}):
+                editItem['choices'][1]['Superelement'].append(str(sid))
         for material in self.model.materials.keys():
             editItem['choices'][1]['Material'].append(material)
         for section in self.model.sections.keys():
@@ -1596,6 +1630,8 @@ is an OpenGL widget running inside this framework.
             self.editNodeset(int(name))
         elif category == 'Elementset':
             self.editElementset(int(name))
+        elif category == 'Superelement':
+            self.editSuperelement(int(name))
         elif category == 'Material':
             self.editMaterial(name)
         elif category == 'Section':
@@ -1608,6 +1644,8 @@ is an OpenGL widget running inside this framework.
             self.editConstraint(name)
         elif category == 'Load':
             self.editLoad(name)
+        elif category == 'Solution':
+            self.editSolution(name)
         else:
             print('\n\tUnknown edit category:', category)
 
@@ -1918,6 +1956,37 @@ is an OpenGL widget running inside this framework.
             self.viewer.update()
 
 
+    def _stepGeometry(self):
+        '''The STEP part geometry currently on screen, if any.'''
+        for name in (self.viewer.currentGeometry, self.viewer.currentMesh):
+            geom = self.model.geometry.get(name)
+            if geom and geom.get('is_parts'):
+                return geom
+        return None
+
+
+    def selectVertices(self):
+        '''
+    Set the pointer to select vertices on STEP geometry.
+        '''
+        self.model.selected_vertices.clear()
+        self.model.verticesSelected = False
+        self.model.geoSelectOption = 'Vertices'
+        self.statusBar().showMessage('  Selecting... vertices')
+        self.viewer.update()
+
+
+    def selectVolumes(self):
+        '''
+    Set the pointer to select whole STEP parts.
+        '''
+        self.model.selected_volumes.clear()
+        self.model.volumesSelected = False
+        self.model.geoSelectOption = 'Volumes'
+        self.statusBar().showMessage('  Selecting... volumes')
+        self.viewer.update()
+
+
     def selectLines(self):
         '''
     Set mouse pointer to select lines.
@@ -2046,13 +2115,39 @@ is an OpenGL widget running inside this framework.
 #					print('\tElement orientation:', self.model.selected_elements[element].orientation['x-vec'],
 #													self.model.selected_elements[element].orientation['y-vec'],
 #													self.model.selected_elements[element].orientation['z-vec'])
+        elif len(self.model.selected_vertices) == 1:
+            vert = next(iter(self.model.selected_vertices.values()))
+            print('\n\tVertex:', next(iter(self.model.selected_vertices)))
+            print('\tCoord:', vert.point.x(), vert.point.y(), vert.point.z())
+            print('\tElement size:', vert.element_size)
         elif len(self.model.selected_lines) == 1:
-            for line in self.model.selected_lines:
-                print('\n\tLine number:', line)
-                print('\tLine length:', self.model.selected_lines[line]['length'])
-                print('\tLine number of seeds:', self.model.selected_lines[line]['n_seed'])
+            line = next(iter(self.model.selected_lines.values()))
+            key = next(iter(self.model.selected_lines))
+            if not isinstance(line, dict):
+                print('\n\tLine:', key)
+                print('\tLength:', line.length)
+                print('\tElement size:', line.element_size)
+                print('\tSeeds:', len(line.seeds))
+            else:
+                print('\n\tLine number:', key)
+                print('\tLine length:', line['length'])
+                print('\tLine number of seeds:', line['n_seed'])
 
+        elif len(self.model.selected_volumes) != 0:
+            for name, part in self.model.selected_volumes.items():
+                if isinstance(part, dict):
+                    continue
+                print('\n\tPart:', name)
+                print('\tFaces:', len(part.faces), ' Lines:', len(part.lines), ' Vertices:', len(part.vertices))
+                print('\tElements:', len(part.element_ids), ' Elementset:', part.elementset_id)
         elif len(self.model.selected_faces) != 0:
+            face0 = next(iter(self.model.selected_faces.values()))
+            if not isinstance(face0, dict):
+                for key, face in self.model.selected_faces.items():
+                    print('\n\tFace:', key)
+                    print('\tLines:', len(face.lines))
+                    print('\tElement size:', face.element_size)
+                return
             for face in self.model.selected_faces:
                 print('\n\tFace number:', face)
                 print('\tFace area: ...?')
@@ -2079,7 +2174,42 @@ is an OpenGL widget running inside this framework.
         '''
     Seed selected lines with input from
     the user using a dialog box.
+    On STEP geometry the value is an element size, and it
+    follows the current pick mode (lines, vertices, faces, volumes).
     '''
+        geom = self._stepGeometry()
+        if geom is not None:
+            kind = {
+                'Lines': 'lines',
+                'Vertices': 'vertices',
+                'Faces': 'faces',
+                'Volumes': 'volumes',
+            }.get(self.model.geoSelectOption, 'lines')
+            selected = {
+                'lines': self.model.selected_lines,
+                'vertices': self.model.selected_vertices,
+                'faces': self.model.selected_faces,
+                'volumes': self.model.selected_volumes,
+            }[kind]
+            if len(selected) == 0:
+                print('\n\tNothing selected to seed. Pick %s first.' % kind)
+                return
+            text, ok = QtWidgets.QInputDialog.getText(
+                self, 'Seed ' + kind, 'Element size:', text='5.')
+            if not ok:
+                return
+            try:
+                size = float(str(text))
+            except ValueError:
+                print('\n\tElement size must be a number.')
+                return
+            try:
+                self.model.seedPartEntities(size, kind)
+            except ValueError as exc:
+                print('\n\t%s' % exc)
+                return
+            self.viewer.update()
+            return
         if self.model.linesSelected:
             n_seeds = 3
             text, ok = QtWidgets.QInputDialog.getText(self, 'Seed Lines', 'Number of seeds:', text=str(n_seeds))
@@ -2110,6 +2240,20 @@ is an OpenGL widget running inside this framework.
     Seed selected geometry with input from
     the user using a dialog box.
     '''
+        geom = self._stepGeometry()
+        if geom is not None:
+            text, ok = QtWidgets.QInputDialog.getText(
+                self, 'Seed Geometry', 'Element size for every line:', text='5.')
+            if not ok:
+                return
+            try:
+                size = float(str(text))
+            except ValueError:
+                print('\n\tElement size must be a number.')
+                return
+            self.model.seedPartEntities(size, 'all')
+            self.viewer.update()
+            return
         if len(self.model.geometry) != 0:
             element_size = 5
             text, ok = QtWidgets.QInputDialog.getText(self, 'Seed Geometry', 'Element size:', text=str(element_size))
@@ -2141,7 +2285,26 @@ is an OpenGL widget running inside this framework.
         '''
     Mesh selected faces assuming it has been
     assigned a mesh element size.
+    On STEP geometry this seeds the selected faces instead.
+    The volume mesh is made with Mesh Geometry.
     '''
+        geom = self._stepGeometry()
+        if geom is not None:
+            if len(self.model.selected_faces) == 0:
+                print('\n\tSelect the faces you want to seed, then try again.')
+                return
+            text, ok = QtWidgets.QInputDialog.getText(
+                self, 'Seed Faces', 'Element size:', text='5.')
+            if not ok:
+                return
+            try:
+                size = float(str(text))
+            except ValueError:
+                print('\n\tElement size must be a number.')
+                return
+            self.model.seedPartEntities(size, 'faces')
+            self.viewer.update()
+            return
         if len(self.model.geometry) == 0:
             print('\n\tNo geometry currently selected.')
         else:
@@ -2155,10 +2318,58 @@ is an OpenGL widget running inside this framework.
 
     def meshGeometry(self):
         '''
-    Mesh selected geometry with input from
-    the user using a dialog box.
+    Mesh one or more STEP parts with Gmsh and merge
+    the elements into the mesh those parts belong to.
     '''
-        print('functionality not written yet')
+        mesh_name, names = self.model.partsToMesh()
+        if not names:
+            print('\n\tNo STEP parts to mesh. Import a STEP file first.')
+            return
+        meshParts = {}
+        meshParts['inputs'] = {'Parts': ', '.join(names), 'Global size': '5.'}
+        meshParts['choices'] = [['Element'], ['TET4N', 'TET10N']]
+        meshParts['current'] = {'Element': 'TET4N'}
+        meshParts['inOrder'] = ['Parts', 'Element', 'Global size']
+        self.new_part_mesh = {}
+        self.selectionWidget = InputDialog(meshParts, 'Mesh Parts', self.new_part_mesh)
+        if self.selectionWidget.exec_() != QtWidgets.QDialog.Accepted:
+            return
+        part_names = [n.strip() for n in self.new_part_mesh.get('Parts', '').split(',') if n.strip()]
+        if not part_names:
+            print('\n\tNo part names given.')
+            return
+        try:
+            global_size = float(self.new_part_mesh.get('Global size', '5'))
+        except ValueError:
+            print('\n\tGlobal element size must be a number.')
+            return
+        element_type = self.new_part_mesh.get('Element', 'TET4N')
+        progress = QtWidgets.QProgressDialog('Meshing...', None, 0, 100, self)
+        progress.setWindowTitle('Mesh Parts')
+        progress.setWindowModality(QtCore.Qt.WindowModal)
+        progress.setMinimumDuration(0)
+        progress.setValue(0)
+
+        def progress_cb(message, percent):
+            if message:
+                progress.setLabelText(message)
+            if percent is not None:
+                progress.setValue(max(0, min(100, int(percent))))
+            QtWidgets.QApplication.processEvents()
+
+        self.suspend_viewer = True
+        try:
+            self.viewer.makeCurrent()
+            self.model.meshStepParts(
+                mesh_name, part_names, element_type, global_size, progress_cb=progress_cb)
+        except Exception as exc:
+            print('\n\tMeshing failed: %s' % exc)
+            QtWidgets.QMessageBox.warning(self, 'Mesh Parts', str(exc))
+        finally:
+            self.suspend_viewer = False
+            progress.setValue(100)
+            progress.close()
+        self.viewer.update()
 
 
     def selectGeometry(self):
@@ -2306,7 +2517,7 @@ is an OpenGL widget running inside this framework.
                 for solution in self.model.results[newResults].solutions:
                     selectResult['current']['Solution'] = solution
                     selectResult['choices'][1][solution] = {}
-                    if self.model.results[newResults].solutions[solution].type not in ['ModalDynamic', 'SteadyState']:
+                    if self.model.results[newResults].solutions[solution].type not in ['ModalDynamic', 'SteadyState', 'JointHarmonic']:
                         for result in self.model.results[newResults].solutions[solution].results:
                             if result == 'displacement':
                                 selectResult['choices'][1][solution]['displacement'] = ['x-dir', 'y-dir', 'z-dir', 'magnitude']
@@ -2572,6 +2783,149 @@ is an OpenGL widget running inside this framework.
                 self.viewer.update()
         else:
             print('\n\tNo mesh currently selected.')
+
+
+    def _currentModelMesh(self):
+        name = self.model.realMeshName()
+        if name in (None, 'None') or name not in self.model.meshes:
+            return None, None
+        return name, self.model.meshes[name]
+
+
+    def _findSuperelement(self, sid):
+        '''Return (mesh name, mesh, record) for a superelement id.'''
+        real = self.model.realMeshName()
+        if real in self.model.meshes:
+            ses = getattr(self.model.meshes[real], 'superelements', None) or {}
+            if sid in ses:
+                return real, self.model.meshes[real], ses[sid]
+        for mesh_name, mesh in self.model.meshes.items():
+            if mesh_name == 'tmpmesh':
+                continue
+            ses = getattr(mesh, 'superelements', None) or {}
+            if sid in ses:
+                return mesh_name, mesh, ses[sid]
+        return None, None, None
+
+
+    def createSuperelement(self):
+        '''Dialog for a Craig-Bampton part: elementset plus external nodesets.'''
+        self.edit_context = {}
+        self._superelementDialog(None)
+
+
+    def editSuperelement(self, sid):
+        mesh_name, mesh, data = self._findSuperelement(int(sid))
+        if data is None:
+            print('\n\tSuperelement', sid, 'was not found.')
+            return
+        self.viewer.currentMesh = mesh_name
+        self.edit_context = {'kind': 'Superelement', 'old_id': int(sid)}
+        self._superelementDialog(data)
+
+
+    def _superelementDialog(self, existing):
+        mesh_name, mesh = self._currentModelMesh()
+        if mesh is None:
+            print('\n\tNo mesh currently selected.')
+            return
+        if len(self.model.elementsets) == 0:
+            print('\n\tCreate an elementset before defining a superelement.')
+            return
+        ses = getattr(mesh, 'superelements', None) or {}
+        next_id = (max(ses) + 1) if ses else 1
+        if existing:
+            bounds = ', '.join(str(n) for n in existing.get('boundaries') or [])
+            sid = str(existing.get('id', self.edit_context.get('old_id', next_id)))
+            eset = str(existing.get('elementset', ''))
+            title = 'Edit Superelement'
+        else:
+            bounds = ''
+            sid = str(next_id)
+            eset = str(sorted(self.model.elementsets.keys())[0])
+            title = 'Create Superelement'
+        eset_choices = [str(i) for i in sorted(self.model.elementsets.keys())]
+        if eset not in eset_choices:
+            eset = eset_choices[0]
+        dlg = {}
+        if existing:
+            try:
+                damp = '%g' % float(existing.get('damping', 0.02))
+            except (TypeError, ValueError):
+                damp = '0.02'
+        else:
+            damp = '0.02'
+        dlg['inputs'] = {
+            'Id': sid,
+            'Boundary nodesets': bounds if bounds else '1, 2',
+            'Damping ratio': damp,
+        }
+        dlg['choices'] = [['Elementset'], eset_choices]
+        dlg['current'] = {'Elementset': eset}
+        dlg['inOrder'] = ['Id', 'Elementset', 'Boundary nodesets', 'Damping ratio']
+        self.new_superelement = {}
+        self.selectionWidget = InputDialog(dlg, title, self.new_superelement)
+        if self.selectionWidget.exec_() == QtWidgets.QDialog.Accepted:
+            self.viewer.update()
+        else:
+            self.edit_context = {}
+
+
+    def highlightSuperelement(self, name):
+        '''Show one superelement in light green on a wireframe mesh.'''
+        try:
+            sid = int(name)
+        except (TypeError, ValueError):
+            print('\n\tSuperelement', name, 'was not found.')
+            return
+        mesh_name, mesh, data = self._findSuperelement(sid)
+        if data is None:
+            print('\n\tSuperelement', sid, 'was not found.')
+            return
+        members = self.model.elementsets.get(data.get('elementset'))
+        if isinstance(members, dict):
+            element_ids = list(members.keys())
+        else:
+            element_ids = list(members or [])
+        node_ids = []
+        seen = set()
+        for ns in data.get('boundaries') or []:
+            for nid in self.model._nodesetIds(ns):
+                if nid not in seen:
+                    seen.add(nid)
+                    node_ids.append(nid)
+        self.viewer.highlighted_superelement = {
+            'id': sid,
+            'mesh': mesh_name,
+            'elements': element_ids,
+            'nodes': node_ids,
+        }
+        self.viewer.viewSuperelementsOnly = False
+        if hasattr(self, 'superelementsAction'):
+            self.superelementsAction.setChecked(False)
+        self.wireframeView()
+        print('\n\tSuperelement %d: elementset %s, %d external nodes.' % (
+            sid, data.get('elementset'), len(node_ids)))
+
+
+    def _superelementClickMenu(self, name):
+        menu = QtWidgets.QMenu(self)
+        edit_act = menu.addAction('Edit...')
+        delete_act = menu.addAction('Delete...')
+        chosen = menu.exec_(QtGui.QCursor.pos())
+        if chosen is None:
+            return
+        if chosen is edit_act:
+            self.openEditDetail('Superelement', name)
+        elif chosen is delete_act:
+            confirm = QtWidgets.QMessageBox.question(
+                self, 'Delete',
+                'Delete superelement "%s"?' % name,
+                QtWidgets.QMessageBox.Yes | QtWidgets.QMessageBox.No,
+                QtWidgets.QMessageBox.No)
+            if confirm == QtWidgets.QMessageBox.Yes:
+                self.new_deletion = {'Delete...': 'Superelement', '---': name}
+                self.viewer.update()
 
 
     def createPointMass(self):
@@ -2872,6 +3226,8 @@ is an OpenGL widget running inside this framework.
                                 nodes[node.number] = node
                 self.model.meshes['tmpmesh'] = Mesh(nodes,elements)
                 self.model.meshes['tmpmesh'].is3D = True
+                self.model.meshes['tmpmesh'].superelements = dict(
+                    getattr(currentMesh, 'superelements', {}) or {})
 
                 self.model.meshes['tmpmesh'].solutions = currentMesh.solutions
                 self.model.meshes['tmpmesh'].viewScope = currentMesh.viewScope
@@ -2905,11 +3261,16 @@ is an OpenGL widget running inside this framework.
                 solutions  = self.model.meshes['tmpmesh'].solutions
                 viewScope  = self.model.meshes['tmpmesh'].viewScope
                 viewRadius = self.model.meshes['tmpmesh'].viewRadius
+                superelements = dict(getattr(self.model.meshes['tmpmesh'], 'superelements', {}) or {})
+                real_name = getattr(self.viewer, 'currentMesh_reset', None)
+                if real_name in self.model.meshes:
+                    superelements = dict(getattr(self.model.meshes[real_name], 'superelements', {}) or {})
                 self.model.meshes['tmpmesh'] = Mesh(nodes,elements)
                 self.model.checkForSection(self.model.meshes['tmpmesh'])
                 self.model.meshes['tmpmesh'].solutions  = solutions
                 self.model.meshes['tmpmesh'].viewScope  = viewScope
                 self.model.meshes['tmpmesh'].viewRadius = viewRadius
+                self.model.meshes['tmpmesh'].superelements = superelements
                 self.model.meshes['tmpmesh'].displayLists = {'solutions': {}}
                 if is3D:
                     self.model.meshes['tmpmesh'].is3D = True
@@ -2919,6 +3280,8 @@ is an OpenGL widget running inside this framework.
                 self.model.checkForSection(self.model.meshes['tmpmesh'])
                 if hasattr(currentMesh,'is3D'):
                     self.model.meshes['tmpmesh'].is3D = True
+                self.model.meshes['tmpmesh'].superelements = dict(
+                    getattr(currentMesh, 'superelements', {}) or {})
                 self.model.meshes['tmpmesh'].solutions = currentMesh.solutions
                 self.model.meshes['tmpmesh'].viewScope = currentMesh.viewScope
                 self.model.meshes['tmpmesh'].viewRadius = currentMesh.viewRadius
@@ -3517,62 +3880,125 @@ is an OpenGL widget running inside this framework.
             print('\n\tNo sections available to apply.')
 
 
-    def solveStatic(self):
-        '''
-    Create a new static solution by writing
-    in the name and selecting the mesh in a
-    dialog box.
-    '''
-        if len(self.model.meshes) != 0:
-            newStatic = {}
+    def _findSolutionDef(self, name):
+        '''Return (mesh name, solution dict) for a model solution.'''
+        current = self.viewer.currentMesh
+        if current in self.model.meshes:
+            sols = self.model.meshes[current].solutionDefinitions()
+            if name in sols:
+                return current, sols[name]
+        for mesh_name, mesh in self.model.meshes.items():
+            sols = mesh.solutionDefinitions()
+            if name in sols:
+                return mesh_name, sols[name]
+        return None, None
+
+
+    def _solutionResultText(self, stored):
+        skip = ('modes', 'dampratio', 'forcetable', 'sed')
+        kept = [item for item in stored.get('Results', []) if item not in skip]
+        return ', '.join(kept) if kept else 'disp, strs'
+
+
+    def _solutionFrequencyParts(self, stored, defaults):
+        parts = [piece.strip() for piece in str(stored.get('Frequency', '')).split(',') if piece.strip()]
+        while len(parts) < 4:
+            parts.append(defaults[len(parts)])
+        return parts[:4]
+
+
+    def editSolution(self, name):
+        '''Open the create dialog for this solution, filled with its current values.'''
+        mesh_name, stored = self._findSolutionDef(name)
+        if stored is None:
+            print('\n\tSolution', name, 'was not found.')
+            return
+        self.viewer.currentMesh = mesh_name
+        self.edit_context = {'kind': 'Solution', 'old_name': name, 'old_mesh': mesh_name}
+        self._openSolutionDialog(stored.get('Type', 'Static'), stored, mesh_name, name)
+
+
+    def _openSolutionDialog(self, sol_type, stored=None, mesh_name=None, sol_name=None):
+        if len(self.model.meshes) == 0:
+            print('\n\tNo meshes to select. Cannot create solution without mesh.')
+            return
+        stored = stored or {}
+        meshes = list(self.model.meshes.keys())
+        if mesh_name not in meshes:
+            mesh_name = meshes[0]
+        if sol_name is None:
             solnum = 1
             for mesh in self.model.meshes:
-                for solution in self.model.meshes[mesh].solutions:
-                    if solution[:9] == 'solution-':
-                        if solution[9:].isdigit():
-                            if int(solution[9:])+1 > solnum:
-                                solnum = int(solution[9:])+1
-            newStatic['inputs'] = {'Name': 'solution-'+str(solnum), 'Results': 'disp, strs, strn, nodf, elmf'}
-            newStatic['choices'] = [ ['Mesh'], [] ]
-            for mesh in self.model.meshes:
-                newStatic['choices'][1].append(mesh)
-            newStatic['current'] = {'Mesh': newStatic['choices'][1][0]}
-            newStatic['inOrder'] = ['Name', 'Mesh', 'Results']
-            self.new_solution = {'Type': 'Static'}
-            self.selectionWidget = InputDialog(newStatic, 'Static Solution', self.new_solution)
-            if self.selectionWidget.exec_() == QtWidgets.QDialog.Accepted:
+                for solution in self.model.meshes[mesh].solutionDefinitions():
+                    if solution[:9] == 'solution-' and solution[9:].isdigit():
+                        solnum = max(solnum, int(solution[9:]) + 1)
+            sol_name = 'solution-' + str(solnum)
+        title = 'Edit Solution' if stored else {
+            'Static': 'Static Solution',
+            'Eigenmodes': 'Eigenmodes Solution',
+            'ModalDynamic': 'ModalDynamic Solution',
+            'SteadyState': 'SteadyState FRF Solution',
+            'JointHarmonic': 'Joint Harmonic Solution',
+        }.get(sol_type, sol_type + ' Solution')
+        dlg = {'choices': [['Mesh'], meshes], 'current': {'Mesh': mesh_name}}
+        if sol_type == 'Eigenmodes':
+            dlg['inputs'] = {'Name': sol_name}
+            dlg['inOrder'] = ['Name', 'Mesh']
+            self.new_solution = {'Type': 'Eigenmodes', 'Results': 'modes, sed'}
+        elif sol_type == 'SteadyState':
+            fmin, fmax, npts, bias = self._solutionFrequencyParts(stored, ['0.0', '100.0', '20', '3'])
+            dlg['inputs'] = {
+                'Name': sol_name,
+                'Results': self._solutionResultText(stored) if stored else 'disp, velc, accl, strs',
+                'Fmin': fmin, 'Fmax': fmax, 'N points': npts, 'Bias': bias,
+            }
+            dlg['inOrder'] = ['Name', 'Mesh', 'Results', 'Fmin', 'Fmax', 'N points', 'Bias']
+            self.new_solution = {'Type': 'SteadyState'}
+        elif sol_type == 'JointHarmonic':
+            ready = self._jointReadyMesh(mesh_name, editing=bool(stored))
+            if ready is None:
+                self._warnJointSuperelements(mesh_name)
+                self.edit_context = {}
+                return
+            self.new_solution = {}
+            dialog = JointHarmonicDialog(
+                self, title, self.new_solution, ready, sol_name, stored)
+            if dialog.exec_() == QtWidgets.QDialog.Accepted:
                 self.viewer.update()
+            else:
+                self.edit_context = {}
+            return
+        elif sol_type == 'ModalDynamic':
+            dlg['inputs'] = {
+                'Name': sol_name,
+                'Results': self._solutionResultText(stored) if stored else 'disp, velc, accl, strs',
+            }
+            dlg['inOrder'] = ['Name', 'Mesh', 'Results']
+            self.new_solution = {'Type': 'ModalDynamic'}
         else:
-            print('\n\tNo meshes to select. Cannot create solution without mesh.')
+            dlg['inputs'] = {
+                'Name': sol_name,
+                'Results': self._solutionResultText(stored) if stored else 'disp, strs, strn, nodf, elmf',
+            }
+            dlg['inOrder'] = ['Name', 'Mesh', 'Results']
+            self.new_solution = {'Type': sol_type or 'Static'}
+        self.selectionWidget = InputDialog(dlg, title, self.new_solution)
+        if self.selectionWidget.exec_() == QtWidgets.QDialog.Accepted:
+            self.viewer.update()
+        else:
+            self.edit_context = {}
+
+
+    def solveStatic(self):
+        '''Create a new static solution.'''
+        self.edit_context = {}
+        self._openSolutionDialog('Static')
 
 
     def solveEigenmodes(self):
-        '''
-    Create a new eigenmodes solution by writing
-    in the name and selecting the mesh in a
-    dialog box.
-    '''
-        if len(self.model.meshes) != 0:
-            newEigen = {}
-            solnum = 1
-            for mesh in self.model.meshes:
-                for solution in self.model.meshes[mesh].solutions:
-                    if solution[:9] == 'solution-':
-                        if solution[9:].isdigit():
-                            if int(solution[9:])+1 > solnum:
-                                solnum = int(solution[9:])+1
-            newEigen['inputs'] = {'Name': 'solution-'+str(solnum)}
-            newEigen['choices'] = [ ['Mesh'], [] ]
-            for mesh in self.model.meshes:
-                newEigen['choices'][1].append(mesh)
-            newEigen['current'] = {'Mesh': newEigen['choices'][1][0]}
-            newEigen['inOrder'] = ['Name', 'Mesh']
-            self.new_solution = {'Type': 'Eigenmodes', 'Results': 'modes, sed'}
-            self.selectionWidget = InputDialog(newEigen, 'Eigenmodes Solution', self.new_solution)
-            if self.selectionWidget.exec_() == QtWidgets.QDialog.Accepted:
-                self.viewer.update()
-        else:
-            print('\n\tNo meshes to select. Cannot create solution without mesh.')
+        '''Create a new eigenmodes solution.'''
+        self.edit_context = {}
+        self._openSolutionDialog('Eigenmodes')
 
 
     def solveStaticPlastic(self):
@@ -3584,67 +4010,66 @@ is an OpenGL widget running inside this framework.
 
 
     def solveModalDynamic(self):
-        '''
-    Create a new modal dynamic solution by 
-    writing in the name and selecting the 
-    mesh in a dialog box.
-    '''
-        if len(self.model.meshes) != 0:
-            newDynamic = {}
-            solnum = 1
-            for mesh in self.model.meshes:
-                for solution in self.model.meshes[mesh].solutions:
-                    if solution[:9] == 'solution-':
-                        if solution[9:].isdigit():
-                            if int(solution[9:])+1 > solnum:
-                                solnum = int(solution[9:])+1
-            newDynamic['inputs'] = {'Name': 'solution-'+str(solnum), 'Results': 'disp, velc, accl, strs'}
-            newDynamic['choices'] = [ ['Mesh'], [] ]
-            for mesh in self.model.meshes:
-                newDynamic['choices'][1].append(mesh)
-            newDynamic['current'] = {'Mesh': newDynamic['choices'][1][0]}
-            newDynamic['inOrder'] = ['Name', 'Mesh', 'Results']
-            self.new_solution = {'Type': 'ModalDynamic'}
-            self.selectionWidget = InputDialog(newDynamic, 'ModalDynamic Solution', self.new_solution)
-            if self.selectionWidget.exec_() == QtWidgets.QDialog.Accepted:
-                self.viewer.update()
-        else:
-            print('\n\tNo meshes to select. Cannot create solution without mesh.')
+        '''Create a new modal dynamic solution.'''
+        self.edit_context = {}
+        self._openSolutionDialog('ModalDynamic')
 
 
     def solveSteadyState(self):
-        '''
-    Create a new SteadyState (modal FRF) solution.
-    '''
-        if len(self.model.meshes) != 0:
-            newSS = {}
-            solnum = 1
-            for mesh in self.model.meshes:
-                for solution in self.model.meshes[mesh].solutions:
-                    if solution[:9] == 'solution-':
-                        if solution[9:].isdigit():
-                            if int(solution[9:])+1 > solnum:
-                                solnum = int(solution[9:])+1
-            newSS['inputs'] = {
-                'Name': 'solution-'+str(solnum),
-                'Results': 'disp, velc, accl, strs',
-                'Fmin': '0.0',
-                'Fmax': '100.0',
-                'N points': '20',
-                'Bias': '3',
-            }
-            newSS['choices'] = [ ['Mesh'], [] ]
-            for mesh in self.model.meshes:
-                newSS['choices'][1].append(mesh)
-            newSS['current'] = {'Mesh': newSS['choices'][1][0]}
-            newSS['inOrder'] = ['Name', 'Mesh', 'Results', 'Fmin', 'Fmax', 'N points', 'Bias']
-            self.new_solution = {'Type': 'SteadyState'}
-            self.selectionWidget = InputDialog(newSS, 'SteadyState FRF Solution', self.new_solution)
-            if self.selectionWidget.exec_() == QtWidgets.QDialog.Accepted:
-                self.viewer.update()
-        else:
-            print('\n\tNo meshes to select. Cannot create solution without mesh.')
+        '''Create a new SteadyState (modal FRF) solution.'''
+        self.edit_context = {}
+        self._openSolutionDialog('SteadyState')
 
+
+    def _jointReadyMesh(self, mesh_name, editing=False):
+        '''Mesh that has at least two superelements, or None.'''
+        names = [name for name in self.model.meshes if name != 'tmpmesh']
+
+        def count(name):
+            mesh = self.model.meshes.get(name)
+            return len(getattr(mesh, 'superelements', None) or {})
+
+        if mesh_name in names and count(mesh_name) >= 2:
+            return mesh_name
+        if editing:
+            return None
+        for name in names:
+            if count(name) >= 2:
+                return name
+        return None
+
+
+    def _warnJointSuperelements(self, mesh_name):
+        mesh = self.model.meshes.get(mesh_name)
+        if mesh is None:
+            n = 0
+            for name, item in self.model.meshes.items():
+                if name == 'tmpmesh':
+                    continue
+                n += len(getattr(item, 'superelements', None) or {})
+        else:
+            n = len(getattr(mesh, 'superelements', None) or {})
+        if n <= 0:
+            detail = 'None are defined.'
+        elif n == 1:
+            detail = 'Only one is defined, so there is no second part to connect.'
+        else:
+            detail = 'The selected mesh does not have two superelements.'
+        QtWidgets.QMessageBox.warning(
+            self, 'Joint Harmonic Solution',
+            'A Joint Harmonic solution must have superelements.\n' + detail)
+
+
+    def solveJointHarmonic(self):
+        '''
+        Bolted assembly: Craig-Bampton superelements, bolt ties, unilateral
+        contact, harmonic balance under base acceleration.
+        '''
+        self.edit_context = {}
+        mesh_name = self.model.realMeshName()
+        if mesh_name not in self.model.meshes:
+            mesh_name = None
+        self._openSolutionDialog('JointHarmonic', mesh_name=mesh_name)
 
 
     def createSpider(self):
@@ -4208,38 +4633,50 @@ is an OpenGL widget running inside this framework.
     '''
         text, ok = QtWidgets.QInputDialog.getText(self, 'Highlight Nodeset', 'Nodeset number:')
         if ok:
-            if str(text).isdigit():
-                if int(text) in self.model.nodesets:
-                    nodesInCurrentMesh = True
-                    for node in self.model.nodesets[int(text)]:
-                        if node not in self.viewer.currentDisplayList['mesh'].nodes:
-                            nodesInCurrentMesh = False
-                    if nodesInCurrentMesh:
-                        self.model.nodesSelected = True
-                        self.model.elementsSelected = False
-                        if len(self.model.selected_nodes) != 0:
-                            self.model.selected_nodes.clear()
-                        for node in self.model.nodesets[int(text)]:
-                            self.model.selected_nodes[node] = self.model.nodesets[int(text)][node]
-                        print('\n\tNodeset '+str(text)+':')
-                        toprint = self.model.selected_nodes.keys()
-                        toprint = sorted(toprint)
-                        if len(toprint) > 8:
-                            print('\t[',end=' ') 
-                            for i in range(4):
-                                print(str(toprint[i])+',',end=' ')
-                            print('...',end=' ')
-                            print(str(toprint[-3])+',',end=' ')
-                            print(str(toprint[-2])+',',end=' ')
-                            print(str(toprint[-1])+' ]')
-                        else:
-                            print('\t'+str(toprint))
-                    else:
-                        print('\n\tThere are nodes in the selected nodeset ('+text+') that are not in the current mesh')
-                else:
-                    print('\n\tNodeset', int(text), 'does not exist')
-            else:
-                print('\n\t', text, 'is not an acceptable nodeset number.')
+            self.highlightNodeSetById(text)
+
+
+    def highlightNodeSetById(self, text):
+        '''Highlight a nodeset. Same result as the Highlight Nodeset button.'''
+        if not str(text).isdigit():
+            print('\n\t', text, 'is not an acceptable nodeset number.')
+            return
+        if int(text) not in self.model.nodesets:
+            print('\n\tNodeset', int(text), 'does not exist')
+            return
+        mesh = self.viewer.currentDisplayList.get('mesh')
+        if mesh in (None, 'None'):
+            print('\n\tNo mesh currently selected.')
+            return
+        nodesInCurrentMesh = True
+        for node in self.model.nodesets[int(text)]:
+            if node not in mesh.nodes:
+                nodesInCurrentMesh = False
+        if not nodesInCurrentMesh:
+            print('\n\tThere are nodes in the selected nodeset ('+str(text)+') that are not in the current mesh')
+            return
+        self.viewer.highlighted_superelement = None
+        self.model.nodesSelected = True
+        self.model.elementsSelected = False
+        if len(self.model.selected_nodes) != 0:
+            self.model.selected_nodes.clear()
+        if len(self.model.selected_elements) != 0:
+            self.model.selected_elements.clear()
+        for node in self.model.nodesets[int(text)]:
+            self.model.selected_nodes[node] = self.model.nodesets[int(text)][node]
+        print('\n\tNodeset '+str(text)+':')
+        toprint = sorted(self.model.selected_nodes.keys())
+        if len(toprint) > 8:
+            print('\t[',end=' ')
+            for i in range(4):
+                print(str(toprint[i])+',',end=' ')
+            print('...',end=' ')
+            print(str(toprint[-3])+',',end=' ')
+            print(str(toprint[-2])+',',end=' ')
+            print(str(toprint[-1])+' ]')
+        else:
+            print('\t'+str(toprint))
+        self.viewer.update()
 
 
     def highlightElementSet(self):
@@ -4249,44 +4686,54 @@ is an OpenGL widget running inside this framework.
     '''
         text, ok = QtWidgets.QInputDialog.getText(self, 'Highlight Elementset', 'Elementset number:')
         if ok:
-            if str(text).isdigit():
-                if int(text) in self.model.elementsets:
-                    elementsInCurrentMesh = True
-                    for element in self.model.elementsets[int(text)]:
-                        if element not in self.viewer.currentDisplayList['mesh'].elements:
-                            elementsInCurrentMesh = False
-                    if elementsInCurrentMesh:
-                        self.model.nodesSelected = False
-                        self.model.elementsSelected = True
-                        if len(self.model.selected_nodes) != 0:
-                            self.model.selected_nodes.clear()
-                        if len(self.model.selected_elements) != 0:
-                            self.model.selected_elements.clear()
-                        for elm in self.model.elementsets[int(text)]:
-                            self.model.selected_elements[elm] = self.model.elementsets[int(text)][elm]
-                            for node in self.model.selected_elements[elm].nodes:
-                                if node.number in self.viewer.currentDisplayList['mesh'].nodes:
-                                    self.model.selected_nodes[node.number] = self.viewer.currentDisplayList['mesh'].nodes[node.number]
-                        self.model.selectedElementsDisplay(self.viewer.currentDisplayList['mesh'])
-                        print('\n\tElementset '+str(text)+':')
-                        toprint = self.model.selected_elements.keys()
-                        toprint = sorted(toprint)
-                        if len(toprint) > 8:
-                            print('\t[',end=' ')
-                            for i in range(4):
-                                print(str(toprint[i])+',',end=' ')
-                            print('...',end=' ')
-                            print(str(toprint[-3])+',',end=' ')
-                            print(str(toprint[-2])+',',end=' ')
-                            print(str(toprint[-1])+' ]')
-                        else:
-                            print('\t'+str(toprint))
-                    else:
-                        print('\n\tThere are elements in the selected elementset ('+text+') that are not in the current mesh')
-                else:
-                    print('\n\tElementset', int(text), 'does not exist')
-            else:
-                print('\n\t', text, 'is not an acceptable elementset number.')
+            self.highlightElementSetById(text)
+
+
+    def highlightElementSetById(self, text):
+        '''Highlight an elementset. Same result as the Highlight Elementset button.'''
+        if not str(text).isdigit():
+            print('\n\t', text, 'is not an acceptable elementset number.')
+            return
+        if int(text) not in self.model.elementsets:
+            print('\n\tElementset', int(text), 'does not exist')
+            return
+        mesh = self.viewer.currentDisplayList.get('mesh')
+        if mesh in (None, 'None'):
+            print('\n\tNo mesh currently selected.')
+            return
+        elementsInCurrentMesh = True
+        for element in self.model.elementsets[int(text)]:
+            if element not in mesh.elements:
+                elementsInCurrentMesh = False
+        if not elementsInCurrentMesh:
+            print('\n\tThere are elements in the selected elementset ('+str(text)+') that are not in the current mesh')
+            return
+        self.viewer.highlighted_superelement = None
+        self.model.nodesSelected = False
+        self.model.elementsSelected = True
+        if len(self.model.selected_nodes) != 0:
+            self.model.selected_nodes.clear()
+        if len(self.model.selected_elements) != 0:
+            self.model.selected_elements.clear()
+        for elm in self.model.elementsets[int(text)]:
+            self.model.selected_elements[elm] = self.model.elementsets[int(text)][elm]
+            for node in self.model.selected_elements[elm].nodes:
+                if node.number in mesh.nodes:
+                    self.model.selected_nodes[node.number] = mesh.nodes[node.number]
+        self.model.selectedElementsDisplay(mesh)
+        print('\n\tElementset '+str(text)+':')
+        toprint = sorted(self.model.selected_elements.keys())
+        if len(toprint) > 8:
+            print('\t[',end=' ')
+            for i in range(4):
+                print(str(toprint[i])+',',end=' ')
+            print('...',end=' ')
+            print(str(toprint[-3])+',',end=' ')
+            print(str(toprint[-2])+',',end=' ')
+            print(str(toprint[-1])+' ]')
+        else:
+            print('\t'+str(toprint))
+        self.viewer.update()
                 
 
     def updateDisplayList(self,view_geometry,view_mesh,view_results):
@@ -4342,7 +4789,7 @@ is an OpenGL widget running inside this framework.
                     self.viewer.currentDisplayList['avg_info'] = 'None'
                 self.viewer.currentDisplayList['view radius'] = self.viewer.currentDisplayList['mesh'].viewRadius
                 self.viewer.currentDisplayList['view scope'] = self.viewer.currentDisplayList['mesh'].viewScope
-                if self.model.results[newResult].solutions[solution].type in ['ModalDynamic', 'SteadyState']:
+                if self.model.results[newResult].solutions[solution].type in ['ModalDynamic', 'SteadyState', 'JointHarmonic']:
                     pass
                 elif self.model.results[newResult].solutions[solution].type == 'Eigenmodes':
                     self.viewer.currentDisplayList['max_val'] = self.model.displayLists[solution][result][subresult].get('max_val')
@@ -4412,8 +4859,28 @@ is an OpenGL widget running inside this framework.
     def meshLinesView(self):
         self.viewer.viewMeshLines = self.meshLinesAction.isChecked()
         # Wireframe-only with lines off is empty — switch to shaded faces
-        if not self.viewer.viewMeshLines and not self.viewer.viewShaded:
+        if not self.viewer.viewMeshLines and not self.viewer.viewShaded and not self.viewer.viewSuperelementsOnly:
             self.shadedView()
+        self.viewer.update()
+
+    def superelementsView(self):
+        mesh = self.viewer.currentDisplayList.get('mesh')
+        has = mesh not in (None, 'None') and bool(getattr(mesh, 'superelement_surfaces', None))
+        if not has:
+            print('\n\tThis view has no superelements.')
+            self.superelementsAction.setChecked(False)
+            self.viewer.viewSuperelementsOnly = False
+            self.viewer.update()
+            return
+        self.viewer.viewSuperelementsOnly = self.superelementsAction.isChecked()
+        self.viewer.viewAnimate = False
+        if self.viewer.viewSuperelementsOnly:
+            cycle = getattr(mesh, 'resonance_cycle', None)
+            if cycle:
+                print('\n\tSuperelements only. Cycle at %.4g Hz, %d frames. Press Play.' % (
+                    cycle['frequency'], cycle['n_samples']))
+            else:
+                print('\n\tSuperelements only. No resonance cycle is stored for this mesh.')
         self.viewer.update()
 
     def shadedView(self):
@@ -4604,6 +5071,15 @@ is an OpenGL widget running inside this framework.
     def meshTreeItemClicked(self, item, column):
         '''Click a results subresult leaf to plot it (same as Current Result...).'''
         meta = self.meshTreeItemMeta(item)
+        if meta is not None and meta.get('kind') == 'Superelement':
+            self.highlightSuperelement(meta.get('name'))
+            return
+        if meta is not None and meta.get('kind') == 'Nodeset':
+            self.highlightNodeSetById(meta.get('name'))
+            return
+        if meta is not None and meta.get('kind') == 'Elementset':
+            self.highlightElementSetById(meta.get('name'))
+            return
         if meta is None or meta.get('kind') != 'ResultSubresult':
             return
         sol = meta.get('solution')
@@ -4667,7 +5143,7 @@ is an OpenGL widget running inside this framework.
         '''
         sol = femodel.solutions[solution_name]
         choices = {}
-        if sol.type not in ['ModalDynamic', 'SteadyState']:
+        if sol.type not in ['ModalDynamic', 'SteadyState', 'JointHarmonic']:
             for result in sol.results:
                 if result == 'displacement':
                     choices['displacement'] = ['x-dir', 'y-dir', 'z-dir', 'magnitude']
@@ -4810,6 +5286,18 @@ is an OpenGL widget running inside this framework.
                                  kind='Mesh', name=name, editable=True, deletable=True)
         root.setExpanded(True)
 
+        parts = getattr(mesh, 'parts', None) or {}
+        if parts:
+            parts_item = self.meshTreeItem(root, 'Parts [%d]' % len(parts))
+            parts_item.setExpanded(True)
+            for pname, part in parts.items():
+                n_el = len(getattr(part, 'element_ids', None) or [])
+                label = '%s  [%d faces, %d lines' % (pname, len(part.faces), len(part.lines))
+                if n_el:
+                    label += ', %d elements' % n_el
+                label += ']'
+                self.meshTreeItem(parts_item, label, kind='Part', name=pname, part=pname)
+
         if len(mesh.nodes) != 0:
             nodes_item = self.meshTreeItem(root, 'Nodes [%d ... %d]' % (
                 min(mesh.nodes.keys()), max(mesh.nodes.keys())))
@@ -4844,6 +5332,25 @@ is an OpenGL widget running inside this framework.
                     esets_item, 'Elementset %d  [%d elements]' % (es_id, e_count),
                     kind='Elementset', name=str(es_id), editable=True, deletable=True)
 
+        se_item = self.meshTreeItem(elms_item, 'Superelements')
+        se_item.setExpanded(True)
+        superelements = getattr(mesh, 'superelements', None) or {}
+        if len(superelements) == 0:
+            self.meshTreeItem(se_item, '(none)')
+        else:
+            for sid in sorted(superelements):
+                se = superelements[sid]
+                bounds = ', '.join(str(n) for n in se.get('boundaries') or [])
+                try:
+                    damp = '%g' % float(se.get('damping', 0.02))
+                except (TypeError, ValueError):
+                    damp = '0.02'
+                label = '%s   elementset %s   nodesets %s   damping %s' % (
+                    sid, se.get('elementset'), bounds, damp)
+                self.meshTreeItem(
+                    se_item, label,
+                    kind='Superelement', name=str(sid), editable=True, deletable=True)
+
         if getattr(mesh, 'sections_applied', False):
             sect_item = self.meshTreeItem(root, 'Sections (Applied)')
         else:
@@ -4860,7 +5367,7 @@ is an OpenGL widget running inside this framework.
             sol_type = sol.get('Type', '?') if isinstance(sol, dict) else '?'
             sol_item = self.meshTreeItem(
                 sols_item, '%s (%s)' % (sol_name, sol_type),
-                kind='Solution', name=sol_name, editable=False, deletable=True)
+                kind='Solution', name=sol_name, editable=True, deletable=True)
             sol_item.setExpanded(True)
             if not isinstance(sol, dict):
                 continue
@@ -4935,7 +5442,7 @@ is an OpenGL widget running inside this framework.
             # Expand the currently plotted solution
             cur_sol = self.viewer.currentDisplayList.get('solution')
             sol_item.setExpanded(sol_name == cur_sol or cur_sol in (None, 'None'))
-            if getattr(sol_obj, 'type', '') in ('ModalDynamic', 'SteadyState'):
+            if getattr(sol_obj, 'type', '') in ('ModalDynamic', 'SteadyState', 'JointHarmonic'):
                 self.addHistoryResultsTree(sol_item, sol_obj, sol_name)
                 continue
             choices = self.resultChoicesForSolution(femodel, sol_name)
@@ -5060,6 +5567,25 @@ is an OpenGL widget running inside this framework.
                             leaf.setSelected(True)
                             self.meshTree.scrollToItem(leaf)
 
+        cycles = getattr(sol_obj, 'resonance_cycles', None) or []
+        if not cycles and getattr(sol_obj, 'resonance_cycle', None):
+            cycles = [sol_obj.resonance_cycle]
+        if not cycles:
+            cycles = getattr(getattr(sol_obj, 'mesh', None), 'resonance_cycles', None) or []
+        if cycles:
+            anim_item = self.meshTreeItem(sol_item, 'Animations')
+            anim_item.setExpanded(True)
+            for cyc in cycles:
+                label = '%.6g Hz' % float(cyc['frequency'])
+                leaf = self.meshTreeItem(
+                    anim_item, label,
+                    kind='ResultSubresult', name=label,
+                    solution=sol_name, result='animation', subresult=label,
+                    component='%.6g' % float(cyc['frequency']))
+                if (sol_name == cur_sol and cur_res == 'animation' and cur_sub == label):
+                    leaf.setSelected(True)
+                    self.meshTree.scrollToItem(leaf)
+
     def setScaleFactor(self):
         text, ok = QtWidgets.QInputDialog.getText(self, 'New scale factor', 'Scale factor:')
         if ok:
@@ -5069,15 +5595,22 @@ is an OpenGL widget running inside this framework.
             except ValueError:
                 print('\n\tScale factor must be a float.')
             else:
+                print('\tNew scale factor', self.model.scale_factor)
+                result = ''
+                if isinstance(self.current_results, dict):
+                    result = self.current_results.get('Result') or ''
+                # Resonance cycles are drawn from the stored samples. The
+                # scale is applied at draw time, so there is no display list
+                # named "animation" to rebuild.
+                if result == 'animation':
+                    self.viewer.update()
+                    return
                 if self.viewer.currentDisplayList['mesh'] != None:
                     if self.viewer.currentDisplayList['solution'] != 'None':
                         solution = self.current_results['Solution']
-                        result = self.current_results['Result']
                         subresult = self.current_results['Subresult']
-                        newResults = None
                         for newResults in self.model.results:
                             if solution in self.model.results[newResults].solutions:
-                                print('\tNew scale factor', self.model.scale_factor)
                                 self.model.buildDisplayList(self.viewer.currentDisplayList['mesh'],[solution, result, subresult])
                                 break
         self.viewer.viewNewResults = True
@@ -5091,12 +5624,16 @@ is an OpenGL widget running inside this framework.
             except ValueError:
                 print('\n\tScale factor must be a float.')
             else:
+                result = ''
+                if isinstance(self.current_results, dict):
+                    result = self.current_results.get('Result') or ''
+                if result == 'animation':
+                    self.viewer.update()
+                    return
                 if self.viewer.currentDisplayList['mesh'] != None:
                     if self.viewer.currentDisplayList['solution'] != 'None':
                         solution = self.current_results['Solution']
-                        result = self.current_results['Result']
                         subresult = self.current_results['Subresult']
-                        newResults = None
                         for newResults in self.model.results:
                             if solution in self.model.results[newResults].solutions:
                                 print('\n\tShear/Bending diagrams now scaled by:', self.model.scaleShearBendDiagram)
@@ -5161,6 +5698,20 @@ is an OpenGL widget running inside this framework.
                     print('\n\tMode', n, 'is the last eigenmode available.')
 
     def setAnimationOnOff(self):
+        if self.viewer.viewSuperelementsOnly:
+            mesh = self.viewer.currentDisplayList.get('mesh')
+            cycle = getattr(mesh, 'resonance_cycle', None) if mesh not in (None, 'None') else None
+            if not cycle or not cycle.get('samples'):
+                print('\n\tNo resonance cycle is stored for these superelements.')
+                self.viewer.viewAnimate = False
+                self.viewer.update()
+                return
+            self.viewer.viewAnimate = not self.viewer.viewAnimate
+            if self.viewer.viewAnimate:
+                self.viewer.viewFrame = 0
+            self.viewer.update()
+            return
+
         result = self.viewer.currentDisplayList['result']
         if result in ('modeshapes', 'energydensity'):
             if self.viewer.viewAnimate:

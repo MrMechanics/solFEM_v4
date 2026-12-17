@@ -545,7 +545,7 @@ their individual boundary conditions, loads and constraints.
             self.assembleStiffnessMatrix(self.meshes[mesh])
             self.meshes[mesh].needMassMatrix = False
             for solution in self.meshes[mesh].solutions:
-                if inputobj.solutions[solution]['type'] in ['Eigenmodes', 'ModalDynamic', 'SteadyState']:
+                if inputobj.solutions[solution]['type'] in ['Eigenmodes', 'ModalDynamic', 'SteadyState', 'JointHarmonic']:
                     self.meshes[mesh].needMassMatrix = True
                 elif inputobj.solutions[solution]['type'] in ['Static', 'StaticPlastic']:
                     for load in range(len(inputobj.solutions[solution]['loads'])):
@@ -575,6 +575,14 @@ their individual boundary conditions, loads and constraints.
             if not hasattr(self, '_modes_cache'):
                 self._modes_cache = {}
             self._modes_cache[mesh] = None
+            need_base_motion = False
+            for sol_name in self.meshes[mesh].solutions:
+                spec = inputobj.solutions[sol_name]
+                if spec['type'] not in ('ModalDynamic', 'SteadyState'):
+                    continue
+                for load_name in spec.get('loads', []):
+                    if inputobj.loads[load_name]['type'] == 'Acceleration':
+                        need_base_motion = True
 
             for solution in self.meshes[mesh].solutions:
                 self.solutions[solution] = globals()[inputobj.solutions[solution]['type']](solution,self.meshes[mesh])
@@ -613,6 +621,29 @@ their individual boundary conditions, loads and constraints.
                             if self.solutions[solution].loads[load].type == 'Acceleration':
                                 self.solutions[solution].hasBaseMotion = True
                                 break
+                if inputobj.solutions[solution]['type'] == 'Eigenmodes':
+                    self.solutions[solution].needBaseMotion = need_base_motion
+                if inputobj.solutions[solution]['type'] == 'JointHarmonic':
+                    spec = inputobj.solutions[solution]
+                    self.solutions[solution].joint_spec = spec
+                    self.solutions[solution].frequency_sweep = spec.get('frequency')
+                    needed = []
+                    if spec.get('retain') is not None:
+                        needed.append(spec['retain'])
+                    if spec.get('base'):
+                        needed.append(spec['base']['nodeset'])
+                    for bolt in spec.get('bolts', []):
+                        needed.extend([bolt['a'], bolt['b']])
+                    for contact in spec.get('contacts', []):
+                        needed.extend([contact['a'], contact['b']])
+                    for se in spec.get('superelements', []):
+                        needed.extend(se.get('boundaries') or [se['boundary']])
+                        es = se['elementset']
+                        if es in self.elementsets and es not in self.solutions[solution].elementsets:
+                            self.solutions[solution].elementsets[es] = self.elementsets[es]
+                    for ns in needed:
+                        if ns in self.nodesets and ns not in self.solutions[solution].nodesets:
+                            self.solutions[solution].nodesets[ns] = self.nodesets[ns]
                 for result in inputobj.solutions[solution]['results']:
                     self.solutions[solution].results[result] = inputobj.solutions[solution]['results'][result]
                     if result in ['displacement', 'nodeforce', 'acceleration', 'velocity', 'elementforce', 'stress', 'strain']:
@@ -815,6 +846,23 @@ their individual boundary conditions, loads and constraints.
                     sol_time = sol_time_stop - sol_time_start
                     print('\n\tSolution time: %.3f seconds\n' % (sol_time))
 
+                elif self.solutions[solution].type == 'JointHarmonic':
+                    sol_time_start = time.time()
+                    print('\n\n    |------^------^------^------^------^------^------|')
+                    print('      Starting solution:', solution, '(JointHarmonic)')
+                    print('    |------^------^------^------^------^------^------|\n')
+                    try:
+                        self.solutions[solution].run()
+                    except Exception as ee:
+                        print('\n\tERROR:\n\t%s\n' % ee)
+                        raise SystemExit(1)
+                    print('\tWriting results to file...')
+                    self.solutions[solution].writeResults(self.name)
+                    self.solutions[solution].exportToCSV(self.name)
+                    sol_time_stop = time.time()
+                    sol_time = sol_time_stop - sol_time_start
+                    print('\n\tSolution time: %.3f seconds\n' % (sol_time))
+
                 # run non-linear StaticPlastic solution
                 elif self.solutions[solution].type == 'StaticPlastic':
                     pass
@@ -932,6 +980,7 @@ their individual boundary conditions, loads and constraints.
         drop_sol = (
             'F', 'u', 'index11', 'K_mpc', 'MPCs', 'fixedDOFs',
             'T1', 'T2', 'm_ww', 'm_w2', 'k_ww', 'X', 'reactionForces',
+            'cb', 'L', 'joint_sweeps',
         )
         for sol in self.solutions.values():
             for attr in drop_sol:

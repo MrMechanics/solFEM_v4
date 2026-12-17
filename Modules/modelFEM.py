@@ -39,6 +39,8 @@ from quaternion import *
 from contourplot import *
 from beamdisplay import *
 from converter import *
+from parts import import_step_file_as_parts, seed_line
+from gmshmesh import mesh_part_with_gmsh
 
 try:
     from OpenGL.GL import *
@@ -89,6 +91,8 @@ or .sol-files.
         self.selected_lines = {}
         self.facesSelected = False
         self.selected_faces = {}
+        self.verticesSelected = False
+        self.selected_vertices = {}
         self.volumesSelected = False
         self.selected_volumes = {}
         self.geoSelectOption = 'Lines'
@@ -149,6 +153,8 @@ or .sol-files.
         self.selected_lines = {}
         self.facesSelected = False
         self.selected_faces = {}
+        self.verticesSelected = False
+        self.selected_vertices = {}
         self.volumesSelected = False
         self.selected_volumes = {}
 
@@ -245,6 +251,19 @@ or .sol-files.
         elif self.gui.new_deletion['Delete...'] == 'Elementset':
             del self.elementsets[int(self.gui.new_deletion['---'])]
             print('\n\tDeleting elementset', self.gui.new_deletion['---'])
+        elif self.gui.new_deletion['Delete...'] == 'Superelement':
+            sid = int(self.gui.new_deletion['---'])
+            removed = False
+            for mesh_name, mesh_obj in self.meshes.items():
+                ses = getattr(mesh_obj, 'superelements', None) or {}
+                if sid in ses:
+                    del mesh_obj.superelements[sid]
+                    print('\n\tDeleting superelement', sid, 'from mesh', mesh_name)
+                    removed = True
+            if not removed:
+                print('\n\tSuperelement', sid, 'was not found.')
+            else:
+                self.syncSuperelements()
 
         elif self.gui.new_deletion['Delete...'] == 'Material':
             del self.materials[self.gui.new_deletion['---']]
@@ -855,6 +874,121 @@ or .sol-files.
             self.gui.viewer.update()
 
 
+    def realMeshName(self):
+        '''The model mesh, not the temporary mesh used while elements are hidden.'''
+        name = self.gui.viewer.currentMesh
+        reset = getattr(self.gui.viewer, 'currentMesh_reset', None)
+        if name == 'tmpmesh' and reset in self.meshes:
+            return reset
+        return name
+
+
+    def syncSuperelements(self):
+        '''Keep the hidden-element view in step with the real mesh.'''
+        real = self.realMeshName()
+        if real not in self.meshes or 'tmpmesh' not in self.meshes or real == 'tmpmesh':
+            return
+        source = getattr(self.meshes[real], 'superelements', None) or {}
+        self.meshes['tmpmesh'].superelements = dict(source)
+
+
+    def _nodesetIds(self, ns):
+        group = self.nodesets.get(ns)
+        if isinstance(group, dict):
+            return list(group.keys())
+        if group is None:
+            return []
+        return list(group)
+
+
+    def _nodesAttachedToElementset(self, eset, mesh):
+        '''Node numbers that belong to an element in this elementset.'''
+        members = self.elementsets.get(eset)
+        if isinstance(members, dict):
+            items = list(members.items())
+        else:
+            items = [(eid, None) for eid in (members or [])]
+        found = set()
+        for eid, elm in items:
+            if elm is None or not hasattr(elm, 'nodes'):
+                elm = mesh.elements.get(eid)
+            if elm is None or not hasattr(elm, 'nodes'):
+                continue
+            for nd in elm.nodes:
+                found.add(nd.number if hasattr(nd, 'number') else int(nd))
+        return found
+
+
+    def applySuperelement(self):
+        '''Store a superelement from the create/edit dialog on the current mesh.'''
+        data = self.gui.new_superelement
+        mesh_name = self.realMeshName()
+        if mesh_name not in self.meshes:
+            print('\n\tNo mesh currently selected.')
+            return
+        mesh = self.meshes[mesh_name]
+        if not isinstance(getattr(mesh, 'superelements', None), dict):
+            mesh.superelements = {}
+        try:
+            sid = int(str(data.get('Id', '')).strip())
+            eset = int(str(data.get('Elementset', '')).strip())
+            raw = str(data.get('Boundary nodesets', ''))
+            bounds = [int(part.strip()) for part in raw.split(',') if part.strip()]
+            zeta = float(str(data.get('Damping ratio', '0.02')).strip())
+        except ValueError:
+            print('\n\tSuperelement id, elementset and nodesets must be integers.')
+            print('\tDamping ratio must be a number.')
+            return
+        if zeta < 0:
+            print('\n\tDamping ratio must be zero or positive.')
+            return
+        if sid < 1:
+            print('\n\tSuperelement id must be 1 or greater.')
+            return
+        if not bounds:
+            print('\n\tA superelement needs at least one boundary nodeset.')
+            return
+        if eset not in self.elementsets:
+            print('\n\tElementset', eset, 'does not exist.')
+            return
+        missing = [n for n in bounds if n not in self.nodesets]
+        if missing:
+            print('\n\tThese nodesets do not exist:', missing)
+            return
+        attached = self._nodesAttachedToElementset(eset, mesh)
+        stray = []
+        for ns in bounds:
+            for nid in self._nodesetIds(ns):
+                if nid not in attached:
+                    stray.append(nid)
+        if stray:
+            shown = ', '.join(str(n) for n in stray[:12])
+            if len(stray) > 12:
+                shown += ', ...'
+            print('\n\tSuperelement was not created.')
+            print('\t%d node(s) are not on any element in elementset %d: %s' % (
+                len(stray), eset, shown))
+            return
+        old_id = None
+        ctx = getattr(self.gui, 'edit_context', None) or {}
+        if ctx.get('kind') == 'Superelement':
+            old_id = ctx.get('old_id')
+        if old_id is not None and old_id != sid and old_id in mesh.superelements:
+            del mesh.superelements[old_id]
+        if old_id is None and sid in mesh.superelements:
+            print('\n\tSuperelement', sid, 'already exists. Edit it from the mesh tree.')
+            return
+        mesh.superelements[sid] = {
+            'id': sid,
+            'elementset': eset,
+            'boundaries': bounds,
+            'damping': zeta,
+        }
+        print('\n\tSuperelement %d: elementset %d, external nodesets %s, damping ratio %g' % (
+            sid, eset, ', '.join(str(n) for n in bounds), zeta))
+        self.syncSuperelements()
+
+
     def createNewPointMass(self):
         '''
     Creates a new point mass as specified by
@@ -1378,6 +1512,24 @@ or .sol-files.
         return len(deleted)
 
 
+    def _spawnSplitElement(self, mesh, parent_id, node_indices, new_type):
+        '''New element from a split, keeping the parent's section and elementsets.'''
+        parent = mesh.elements[parent_id]
+        number = max(mesh.elements) + 1
+        newborn = Element(number, parent.section, [parent.nodes[i] for i in node_indices])
+        newborn.type = new_type
+        mesh.elements[number] = newborn
+        for group in self.elementsets.values():
+            if isinstance(group, dict) and parent_id in group:
+                group[number] = newborn
+        for group in (getattr(mesh, 'elementsets', None) or {}).values():
+            if isinstance(group, dict) and parent_id in group:
+                group[number] = newborn
+            elif isinstance(group, list) and parent_id in group and number not in group:
+                group.append(number)
+        return newborn
+
+
     def elementConversion(self):
         '''
     Takes an element and converts it from one type
@@ -1495,18 +1647,12 @@ or .sol-files.
                         rearrange = [[0,1,3],[1,2,3]]
                     else:
                         rearrange = [[0,1,3,4,8,7],[1,2,3,5,6,8]]
-                    new_element_number = max(mesh.elements)+1
-                    mesh.elements[new_element_number] = Element(new_element_number,None,mesh.elements[element].nodes)
-                    mesh.elements[new_element_number].type = new_element_type
-                    mesh.elements[new_element_number].nodes = [mesh.elements[element].nodes[i] for i in rearrange[1]]
+                    self._spawnSplitElement(mesh, element, rearrange[1], new_element_type)
                     mesh.elements[element].nodes = [mesh.elements[element].nodes[i] for i in rearrange[0]]
                     mesh.elements[element].type = new_element_type
             elif element_type == 'QUAD8N':
                 rearrange = [[0,2,6,1,8,7],[2,4,6,3,5,8]]
-                new_element_number = max(mesh.elements)+1
-                mesh.elements[new_element_number] = Element(new_element_number,None,mesh.elements[element].nodes)
-                mesh.elements[new_element_number].type = new_element_type
-                mesh.elements[new_element_number].nodes = [mesh.elements[element].nodes[i] for i in rearrange[1]]
+                self._spawnSplitElement(mesh, element, rearrange[1], new_element_type)
                 mesh.elements[element].nodes = [mesh.elements[element].nodes[i] for i in rearrange[0]]
                 mesh.elements[element].type = new_element_type
             elif element_type == 'TRI3N':
@@ -1519,10 +1665,7 @@ or .sol-files.
                     mesh.elements[element].type = 'SHELL8N'
                 else:
                     rearrange = [[0, 1, 3], [1, 2, 3]]
-                    new_element_number = max(mesh.elements) + 1
-                    mesh.elements[new_element_number] = Element(new_element_number, None, mesh.elements[element].nodes)
-                    mesh.elements[new_element_number].type = 'SHELL3N'
-                    mesh.elements[new_element_number].nodes = [mesh.elements[element].nodes[i] for i in rearrange[1]]
+                    self._spawnSplitElement(mesh, element, rearrange[1], 'SHELL3N')
                     mesh.elements[element].nodes = [mesh.elements[element].nodes[i] for i in rearrange[0]]
                     mesh.elements[element].type = 'SHELL3N'
             elif element_type == 'HEX8N':
@@ -1537,10 +1680,7 @@ or .sol-files.
                                      [0,4,5,7,12,16,21,24,19,25],[2,5,6,7,22,17,14,23,25,18],
                                      [0,5,2,7,21,22,20,24,25,23]]
                     for elm in range(4):
-                        new_element_number = max(mesh.elements)+1
-                        mesh.elements[new_element_number] = Element(new_element_number,None,mesh.elements[element].nodes)
-                        mesh.elements[new_element_number].type = new_element_type
-                        mesh.elements[new_element_number].nodes = [mesh.elements[element].nodes[i] for i in rearrange[elm+1]]
+                        self._spawnSplitElement(mesh, element, rearrange[elm+1], new_element_type)
                     mesh.elements[element].nodes = [mesh.elements[element].nodes[i] for i in rearrange[0]]
                     mesh.elements[element].type = new_element_type
             elif element_type == 'HEX20N':
@@ -1548,10 +1688,7 @@ or .sol-files.
                                  [0,4,5,7,12,16,21,24,19,25],[2,5,6,7,22,17,14,23,25,18],
                                  [0,5,2,7,21,22,20,24,25,23]]
                     for elm in range(4):
-                        new_element_number = max(mesh.elements)+1
-                        mesh.elements[new_element_number] = Element(new_element_number,None,mesh.elements[element].nodes)
-                        mesh.elements[new_element_number].type = 'TET10N'
-                        mesh.elements[new_element_number].nodes = [mesh.elements[element].nodes[i] for i in rearrange[elm+1]]
+                        self._spawnSplitElement(mesh, element, rearrange[elm+1], 'TET10N')
                     mesh.elements[element].nodes = [mesh.elements[element].nodes[i] for i in rearrange[0]]
                     mesh.elements[element].type = 'TET10N'
             elif element_type == 'TET4N':
@@ -2217,6 +2354,379 @@ or .sol-files.
                             print('\n\tNo node(s) by that number:', node1, node2)
         else:
             print('\n\tNo elements selected.')
+
+
+    def meshForStepImport(self):
+        '''
+    Use the current mesh, or create an empty one the same way
+    Create Mesh does when nothing is current.
+        '''
+        name = self.gui.viewer.currentMesh
+        mesh = self.meshes.get(name) if name not in (None, 'None') else None
+        if mesh is not None and not hasattr(mesh, 'is3D'):
+            if not hasattr(mesh, 'parts'):
+                mesh.parts = {}
+            return mesh, name, False
+        meshnum = 1
+        for existing in self.meshes:
+            if isinstance(existing, str) and existing[:5] == 'mesh-' and existing[5:].isdigit():
+                meshnum = max(meshnum, int(existing[5:]) + 1)
+        name = 'mesh-' + str(meshnum)
+        mesh = Mesh({}, {})
+        mesh.parts = {}
+        mesh.nodesets = {}
+        mesh.elementsets = {}
+        mesh.materials = {}
+        mesh.solutions = {}
+        mesh.viewScope = {'max': [1., 1., 1.], 'min': [-1., -1., -1.]}
+        mesh.viewRadius = 2.
+        mesh.displayLists = {'solutions': {}}
+        self.meshes[name] = mesh
+        self.buildDisplayList(mesh)
+        print('\n\tCreated new mesh %s for STEP geometry.' % name)
+        return mesh, name, True
+
+
+    def importStepAssembly(self, filename):
+        '''
+    Import every solid in a STEP file onto the current mesh,
+    or onto a newly created mesh when none is current.
+        '''
+        self.linesSelected = False
+        self.facesSelected = False
+        self.verticesSelected = False
+        self.volumesSelected = False
+        self.selected_lines.clear()
+        self.selected_faces.clear()
+        self.selected_vertices.clear()
+        self.selected_volumes.clear()
+        mesh, mesh_name, created = self.meshForStepImport()
+        parts = import_step_file_as_parts(filename)
+        if not parts:
+            print('\n\tNo solids were imported.')
+            return
+        for part in parts:
+            if part.name in mesh.parts:
+                i = 2
+                base = part.name
+                while '%s-%d' % (base, i) in mesh.parts:
+                    i += 1
+                part.name = '%s-%d' % (base, i)
+            mesh.parts[part.name] = part
+            print('\tPart %s: %d faces, %d lines, %d vertices' % (
+                part.name, len(part.faces), len(part.lines), len(part.vertices)))
+        self.rebuildPartGeometryDisplay(mesh_name)
+        self.gui.viewer.currentMesh = mesh_name
+        self.gui.new_geometry_view = {'Geometry': mesh_name}
+        self.gui.refreshMeshTree()
+        where = 'new mesh' if created else 'current mesh'
+        print('\n\tImported %d part%s into %s %s.' % (
+            len(parts), '' if len(parts) == 1 else 's', where, mesh_name))
+
+
+    def rebuildPartGeometryDisplay(self, mesh_name):
+        '''
+    Build the shaded faces, edge lines and seed points for every
+    part on this mesh. OpenGL context must be current.
+        '''
+        mesh = self.meshes[mesh_name]
+        parts = getattr(mesh, 'parts', None) or {}
+        geom = self.geometry.get(mesh_name)
+        if geom is None or not geom.get('is_parts'):
+            geom = {
+                'name': mesh_name,
+                'is_parts': True,
+                'mesh_name': mesh_name,
+                'lines': {},
+                'faces': {},
+                'vertices': {},
+                'volumes': {},
+                'displayLists': {
+                    'nodes': None,
+                    'wireframe': None,
+                    'shaded': None,
+                    'selected lines': None,
+                    'selected faces': None,
+                    'selected vertices': None,
+                    'selected volumes': None,
+                },
+            }
+            self.geometry[mesh_name] = geom
+        else:
+            for key in ('nodes', 'wireframe', 'shaded'):
+                old = geom['displayLists'].get(key)
+                if old:
+                    glDeleteLists(old, 1)
+        geom['lines'].clear()
+        geom['faces'].clear()
+        geom['vertices'].clear()
+        geom['volumes'].clear()
+        xs, ys, zs = [], [], []
+        part_list = list(parts.items())
+        for pname, part in part_list:
+            geom['volumes'][pname] = part
+            for lid, line in part.lines.items():
+                geom['lines'][(pname, lid)] = line
+                for p in line.points:
+                    xs.append(p.x())
+                    ys.append(p.y())
+                    zs.append(p.z())
+            for fid, face in part.faces.items():
+                geom['faces'][(pname, fid)] = face
+            for vid, vert in part.vertices.items():
+                geom['vertices'][(pname, vid)] = vert
+        if xs:
+            view = {'max': [max(xs), max(ys), max(zs)], 'min': [min(xs), min(ys), min(zs)]}
+        else:
+            view = {'max': [1., 1., 1.], 'min': [-1., -1., -1.]}
+        dx = view['max'][0] - view['min'][0]
+        dy = view['max'][1] - view['min'][1]
+        dz = view['max'][2] - view['min'][2]
+        geom['viewScope'] = view
+        geom['viewRadius'] = 1.25 * max(dx, dy, dz, 1e-6) / 2.
+        if len(mesh.nodes) == 0:
+            mesh.viewScope = view
+            mesh.viewRadius = geom['viewRadius']
+
+        colors = (
+            (0.55, 0.62, 0.56),
+            (0.66, 0.58, 0.46),
+            (0.50, 0.60, 0.68),
+            (0.68, 0.54, 0.52),
+            (0.58, 0.64, 0.48),
+            (0.60, 0.54, 0.68),
+        )
+        geom['displayLists']['shaded'] = glGenLists(1)
+        glNewList(geom['displayLists']['shaded'], GL_COMPILE)
+        glDisable(GL_CULL_FACE)
+        for index, (pname, part) in enumerate(part_list):
+            rgb = colors[index % len(colors)]
+            for face in part.faces.values():
+                nodes = (face.g_mesh or {}).get('nodes') or {}
+                tris = (face.g_mesh or {}).get('elements') or {}
+                if not tris:
+                    continue
+                glColor3f(rgb[0], rgb[1], rgb[2])
+                glBegin(GL_TRIANGLES)
+                for tri in tris.values():
+                    if any(n not in nodes for n in tri[:3]):
+                        continue
+                    p0, p1, p2 = nodes[tri[0]], nodes[tri[1]], nodes[tri[2]]
+                    emitFlatNormal(p0, p1, p2)
+                    glVertex3f(p0[0], p0[1], p0[2])
+                    glVertex3f(p1[0], p1[1], p1[2])
+                    glVertex3f(p2[0], p2[1], p2[2])
+                glEnd()
+        glEnable(GL_CULL_FACE)
+        glEndList()
+
+        geom['displayLists']['wireframe'] = glGenLists(1)
+        glNewList(geom['displayLists']['wireframe'], GL_COMPILE)
+        glLineWidth(2.0)
+        glColor3f(0.12, 0.16, 0.12)
+        for part in parts.values():
+            for line in part.lines.values():
+                if len(line.points) < 2:
+                    continue
+                glBegin(GL_LINE_STRIP)
+                for p in line.points:
+                    glVertex3f(p.x(), p.y(), p.z())
+                glEnd()
+        glEndList()
+
+        geom['displayLists']['nodes'] = glGenLists(1)
+        glNewList(geom['displayLists']['nodes'], GL_COMPILE)
+        glPointSize(5.0)
+        glBegin(GL_POINTS)
+        glColor3f(0.15, 0.55, 0.25)
+        for part in parts.values():
+            for line in part.lines.values():
+                for seed in line.seeds:
+                    glVertex3f(seed[0], seed[1], seed[2])
+            for vert in part.vertices.values():
+                if vert.element_size:
+                    glVertex3f(vert.point.x(), vert.point.y(), vert.point.z())
+            for face in part.faces.values():
+                if face.element_size and face.centroid_np is not None:
+                    c = face.centroid_np
+                    glVertex3f(c[0], c[1], c[2])
+        glEnd()
+        glEndList()
+
+        viewer = self.gui.viewer
+        if viewer.currentGeometry == mesh_name or viewer.currentDisplayList.get('geometry') is geom:
+            viewer.currentDisplayList['geometry'] = geom
+            if viewer.viewGeometry:
+                self.gui.updateDisplayList(True, False, False)
+
+
+    def seedPartEntities(self, element_size, kind):
+        '''
+    Seed the current geometry selection.
+    kind is 'lines', 'vertices', 'faces', 'volumes' or 'all'.
+        '''
+        geom = self.geometry.get(self.gui.viewer.currentGeometry)
+        if geom is None or not geom.get('is_parts'):
+            print('\n\tNo STEP geometry is current.')
+            return 0
+        mesh_name = geom['mesh_name']
+        count = 0
+        if kind == 'lines':
+            for line in self.selected_lines.values():
+                if isinstance(line, dict):
+                    continue
+                seed_line(line, element_size)
+                count += 1
+        elif kind == 'vertices':
+            for vert in self.selected_vertices.values():
+                vert.element_size = float(element_size)
+                count += 1
+        elif kind == 'faces':
+            for face in self.selected_faces.values():
+                if isinstance(face, dict):
+                    continue
+                face.element_size = float(element_size)
+                count += 1
+        elif kind == 'volumes':
+            for part in self.selected_volumes.values():
+                for line in part.lines.values():
+                    seed_line(line, element_size)
+                    count += 1
+        elif kind == 'all':
+            for part in self.meshes[mesh_name].parts.values():
+                for line in part.lines.values():
+                    seed_line(line, element_size)
+                    count += 1
+        print('\n\tSeeded %d %s with element size %s.' % (count, kind, element_size))
+        self.gui.pending_geometry_rebuild = mesh_name
+        return count
+
+
+    def partsToMesh(self):
+        '''Part names the Mesh Geometry dialog should mesh.'''
+        mesh_name = self.gui.viewer.currentMesh
+        mesh = self.meshes.get(mesh_name) if mesh_name not in (None, 'None') else None
+        if mesh is None or not getattr(mesh, 'parts', None):
+            geom = self.geometry.get(self.gui.viewer.currentGeometry)
+            if geom is not None and geom.get('is_parts'):
+                mesh_name = geom.get('mesh_name', mesh_name)
+                mesh = self.meshes.get(mesh_name)
+        if mesh is None or not getattr(mesh, 'parts', None):
+            return mesh_name, []
+        if self.volumesSelected and self.selected_volumes:
+            names = [n for n in self.selected_volumes if n in mesh.parts]
+            if names:
+                return mesh_name, names
+        picked = []
+        for key in list(self.selected_lines) + list(self.selected_faces) + list(self.selected_vertices):
+            if isinstance(key, tuple) and key[0] in mesh.parts and key[0] not in picked:
+                picked.append(key[0])
+        if picked:
+            return mesh_name, picked
+        return mesh_name, list(mesh.parts.keys())
+
+
+    def meshStepParts(self, mesh_name, part_names, element_type, global_size, progress_cb=None):
+        '''
+    Gmsh each named part and merge the elements into the parent mesh.
+    Each part keeps the ids of its own nodes and elements, and gets
+    an elementset so a section can be applied to it.
+        '''
+        mesh = self.meshes[mesh_name]
+        order = 2 if element_type == 'TET10N' else 1
+        done = []
+        errors = []
+        for name in part_names:
+            part = mesh.parts.get(name)
+            if part is None:
+                print('\n\tNo part named %s on mesh %s.' % (name, mesh_name))
+                continue
+            try:
+                part_mesh = mesh_part_with_gmsh(
+                    part, element_order=order, global_element_size=global_size, progress_cb=progress_cb)
+                n_nodes, n_elems, eset = self.attachPartMesh(mesh, part, part_mesh)
+            except Exception as exc:
+                errors.append((name, exc))
+                print('\n\tMeshing %s failed: %s' % (name, exc))
+                continue
+            done.append(name)
+            print('\t%s attached to %s: %d nodes, %d %s elements, elementset %s.' % (
+                name, mesh_name, n_nodes, n_elems, element_type, eset))
+        if not done:
+            if errors:
+                raise errors[0][1]
+            return
+        self.updateMeshViewBounds(mesh)
+        if not hasattr(mesh, 'displayLists') or mesh.displayLists is None:
+            mesh.displayLists = {'solutions': {}}
+        self.buildDisplayList(mesh)
+        self.gui.viewer.currentMesh = mesh_name
+        self.gui.new_mesh_view = {'Mesh': mesh_name}
+        print('\n\tMeshed %d part%s into %s.' % (len(done), '' if len(done) == 1 else 's', mesh_name))
+
+
+    def attachPartMesh(self, mesh, part, part_mesh):
+        '''Replace this part's old elements and append the new ones to the mesh.'''
+        old_elements = set(getattr(part, 'element_ids', None) or [])
+        old_nodes = set(getattr(part, 'node_ids', None) or [])
+        for eid in old_elements:
+            mesh.elements.pop(eid, None)
+        for nid in old_nodes:
+            node = mesh.nodes.get(nid)
+            if node is None:
+                continue
+            used = False
+            for element in mesh.elements.values():
+                for attached in element.nodes:
+                    if attached is node or attached.number == nid:
+                        used = True
+                        break
+                if used:
+                    break
+            if not used:
+                mesh.nodes.pop(nid, None)
+
+        next_node = (max(mesh.nodes) + 1) if mesh.nodes else 1
+        next_elem = (max(mesh.elements) + 1) if mesh.elements else 1
+        part.node_ids = set()
+        part.element_ids = set()
+        for old_id in list(part_mesh.nodes.keys()):
+            node = part_mesh.nodes[old_id]
+            node.number = next_node
+            mesh.nodes[next_node] = node
+            part.node_ids.add(next_node)
+            next_node += 1
+        for old_id in list(part_mesh.elements.keys()):
+            element = part_mesh.elements[old_id]
+            element.number = next_elem
+            mesh.elements[next_elem] = element
+            part.element_ids.add(next_elem)
+            next_elem += 1
+
+        if part.elementset_id not in self.elementsets:
+            eset = 1
+            while eset in self.elementsets:
+                eset += 1
+            part.elementset_id = eset
+        eset = part.elementset_id
+        self.elementsets[eset] = {eid: mesh.elements[eid] for eid in sorted(part.element_ids)}
+        if not hasattr(mesh, 'elementsets') or mesh.elementsets is None:
+            mesh.elementsets = {}
+        mesh.elementsets[eset] = self.elementsets[eset]
+        return len(part.node_ids), len(part.element_ids), eset
+
+
+    def updateMeshViewBounds(self, mesh):
+        if not mesh.nodes:
+            return
+        xs = [mesh.nodes[i].coord[0][0] for i in mesh.nodes]
+        ys = [mesh.nodes[i].coord[1][0] for i in mesh.nodes]
+        zs = [mesh.nodes[i].coord[2][0] for i in mesh.nodes]
+        mesh.viewScope = {'max': [max(xs), max(ys), max(zs)], 'min': [min(xs), min(ys), min(zs)]}
+        dx = mesh.viewScope['max'][0] - mesh.viewScope['min'][0]
+        dy = mesh.viewScope['max'][1] - mesh.viewScope['min'][1]
+        dz = mesh.viewScope['max'][2] - mesh.viewScope['min'][2]
+        mesh.viewRadius = 1.25 * max(dx, dy, dz, 1e-6) / 2.
 
 
     def importGeometry(self,filename):
@@ -3489,7 +3999,9 @@ or .sol-files.
         self.meshes 	  = tmpmodel.meshes
         self.displayLists = tmpmodel.displayLists
         for mesh in self.meshes:
-            self.buildDisplayList(self.meshes[mesh])	
+            self.buildDisplayList(self.meshes[mesh])
+            if getattr(self.meshes[mesh], 'parts', None):
+                self.rebuildPartGeometryDisplay(mesh)
             self.gui.new_mesh_view = {'Mesh': mesh}
             self.elementOrientation()
             for solution in self.meshes[mesh].solutions:
@@ -3850,9 +4362,31 @@ or .sol-files.
                 print('\telementset of this mesh and then create new solutions')
                 print('\twith the new mesh.')
                 return
-            self.meshes[self.gui.new_solution['Mesh']].solutions[self.gui.new_solution['Name']] = \
-                        {'Type': self.gui.new_solution['Type'], 'Boundaries': {}, 'Loads': {}, 'Constraints': {}}
-            self.meshes[self.gui.new_solution['Mesh']].solutions[self.gui.new_solution['Name']]['Results'] = []
+            spec = self.gui.new_solution
+            new_name = spec['Name']
+            new_mesh = self.meshes[spec['Mesh']]
+            ctx = getattr(self.gui, 'edit_context', None) or {}
+            editing = ctx.get('kind') == 'Solution'
+            old_name = ctx.get('old_name')
+            old_mesh_name = ctx.get('old_mesh')
+            if editing and old_mesh_name in self.meshes and old_name in self.meshes[old_mesh_name].solutionDefinitions():
+                if new_name != old_name and new_name in new_mesh.solutionDefinitions():
+                    print('\n\tA solution named', new_name, 'already exists on that mesh.')
+                    return
+                stored = self.meshes[old_mesh_name].solutions.pop(old_name)
+                old_lists = self.meshes[old_mesh_name].displayLists.setdefault('solutions', {})
+                display = old_lists.pop(old_name, {'constraints': {}, 'boundaries': {}, 'loads': {}})
+            else:
+                if new_name in new_mesh.solutionDefinitions():
+                    print('\n\tA solution named', new_name, 'already exists on that mesh.')
+                    return
+                stored = {'Type': spec['Type'], 'Boundaries': {}, 'Loads': {}, 'Constraints': {}}
+                display = {'constraints': {}, 'boundaries': {}, 'loads': {}}
+            stored['Type'] = spec['Type']
+            stored['Results'] = []
+            new_mesh.solutions[new_name] = stored
+            new_mesh.displayLists.setdefault('solutions', {})
+            new_mesh.displayLists['solutions'][new_name] = display
 
             results = []
             current = ''
@@ -3895,6 +4429,23 @@ or .sol-files.
                 else:
                     freq = '0.0, 100.0, 20, 3'
                 self.meshes[self.gui.new_solution['Mesh']].solutions[self.gui.new_solution['Name']]['Frequency'] = freq
+            if self.gui.new_solution['Type'] == 'JointHarmonic':
+                freq = '%s, %s, %s, %s' % (
+                    self.gui.new_solution.get('Fmin', '1.0'),
+                    self.gui.new_solution.get('Fmax', '500.0'),
+                    self.gui.new_solution.get('N points', '12'),
+                    self.gui.new_solution.get('Bias', '1'))
+                stored = self.meshes[self.gui.new_solution['Mesh']].solutions[self.gui.new_solution['Name']]
+                stored['Frequency'] = freq
+                stored['Joint'] = {
+                    'Base set': self.gui.new_solution.get('Base set', ''),
+                    'Base dof': self.gui.new_solution.get('Base dof', '2'),
+                    'Base accel': self.gui.new_solution.get('Base accel', '1.0'),
+                    'Levels': self.gui.new_solution.get('Levels', '1'),
+                    'Modes': self.gui.new_solution.get('Modes', '10'),
+                    'Harmonics': self.gui.new_solution.get('Harmonics', '5'),
+                    'Connections': list(self.gui.new_solution.get('Connections') or []),
+                }
             if wrong_input == True:
                 print('\tWrong input requested for solution.')
                 print('\tAcceptable inputs are:')
@@ -3907,9 +4458,8 @@ or .sol-files.
                 print('\telmf  - element forces')
                 print('\tmodes - eigenmodes')
                 print('\tsed   - strain energy density (eigenmodes)')
-            self.meshes[self.gui.new_solution['Mesh']].displayLists['solutions'][self.gui.new_solution['Name']] = \
-                                                                            {'constraints': {}, 'boundaries': {}, 'loads': {}}
-            print('\n\tCreating new '+self.gui.new_solution['Type']+' solution ('+self.gui.new_solution['Name']+')')
+            verb = 'Updating' if editing else 'Creating new'
+            print('\n\t'+verb+' '+self.gui.new_solution['Type']+' solution ('+self.gui.new_solution['Name']+')')
             print('\t', self.meshes[self.gui.new_solution['Mesh']].solutions[self.gui.new_solution['Name']])
         else:
             print('\n\tNo mesh by that name ('+self.gui.new_solution['Mesh']+').')
@@ -4735,7 +5285,7 @@ or .sol-files.
                 fobj.write('\tBOUNDARIES, '+boundary+'\n')
             for constraint in self.meshes[mesh].solutions[solution]['Constraints']:
                 fobj.write('\tCONSTRAINTS, '+constraint+'\n')
-            if self.meshes[mesh].solutions[solution]['Type'] in ['ModalDynamic', 'SteadyState']:
+            if self.meshes[mesh].solutions[solution]['Type'] in ['ModalDynamic', 'SteadyState', 'JointHarmonic']:
                 fobj.write('\tDAMPINGS, damp_'+str(n_damp)+'\n')
                 dampings[solution] = n_damp
                 n_damp += 1
@@ -4744,6 +5294,56 @@ or .sol-files.
                 if not freq:
                     freq = self.meshes[mesh].solutions[solution].get('Frequency', '0.0, 100.0, 20, 3')
                 fobj.write('\tFREQUENCY, '+str(freq)+'\n')
+            if self.meshes[mesh].solutions[solution]['Type'] == 'JointHarmonic':
+                freq = self.meshes[mesh].solutions[solution].get('Frequency', '1.0, 500.0, 12, 1')
+                fobj.write('\tFREQUENCY, '+str(freq)+'\n')
+                joint = self.meshes[mesh].solutions[solution].get('Joint', {})
+                ses = getattr(self.meshes[mesh], 'superelements', {}) or {}
+                if not ses and joint.get('Retain'):
+                    fobj.write('\tRETAIN, '+str(joint['Retain'])+'\n')
+                if joint.get('Modes'):
+                    fobj.write('\tMODES, '+str(joint['Modes'])+'\n')
+                if joint.get('Harmonics'):
+                    fobj.write('\tHARMONICS, '+str(joint['Harmonics'])+'\n')
+                if ses:
+                    for se_id in sorted(ses):
+                        se = ses[se_id]
+                        bounds = ', '.join(str(n) for n in se.get('boundaries') or [])
+                        if not bounds:
+                            continue
+                        fallback = self.meshes[mesh].solutions[solution].get('Zeta', 0.02)
+                        fobj.write('\tZETA, %s, %s\n' % (
+                            se.get('id', se_id), se.get('damping', fallback)))
+                        fobj.write('\tSUPERELEMENT, %s, %s, %s\n' % (
+                            se.get('id', se_id), se.get('elementset'), bounds))
+                else:
+                    zeta = self.meshes[mesh].solutions[solution].get('Zeta', '0.02')
+                    fobj.write('\tZETA, '+str(zeta)+'\n')
+                conns = joint.get('Connections') or []
+                if conns:
+                    for i, conn in enumerate(conns, start=1):
+                        tol = conn.get('tolerance', '0.1')
+                        if conn.get('bolt_a') and conn.get('bolt_b'):
+                            fobj.write('\tBOLT, %s, %s, %s, %s, %d\n' % (
+                                conn['bolt_a'], conn['bolt_b'], tol,
+                                conn.get('preload', '0'), i))
+                        if conn.get('contact_a') and conn.get('contact_b'):
+                            fobj.write('\tCONTACT, %s, %s, %s, %s, %d\n' % (
+                                conn['contact_a'], conn['contact_b'], tol,
+                                conn.get('penalty', '1e5'), i))
+                else:
+                    if joint.get('Bolt A') and joint.get('Bolt B'):
+                        fobj.write('\tBOLT, %s, %s, %s, %s\n' % (
+                            joint['Bolt A'], joint['Bolt B'],
+                            joint.get('Tolerance', '1e-4'), joint.get('Preload', '0')))
+                    if joint.get('Contact A') and joint.get('Contact B'):
+                        fobj.write('\tCONTACT, %s, %s, %s, %s\n' % (
+                            joint['Contact A'], joint['Contact B'],
+                            joint.get('Tolerance', '1e-4'), joint.get('Penalty', '1e6')))
+                if joint.get('Base set'):
+                    fobj.write('\tBASE, '+str(joint['Base set'])+', '+str(joint.get('Base dof', '2'))+', '+str(joint.get('Base accel', '1.0'))+'\n')
+                if joint.get('Levels'):
+                    fobj.write('\tLEVELS, '+str(joint['Levels'])+'\n')
             fobj.write('#------------------------------------\n')
             fobj.write('RESULTS, '+solution+'\n')
             fobj.write('#------------------------------------')
@@ -4809,8 +5409,12 @@ or .sol-files.
 
         # Define sections
         for element in self.meshes[mesh].elements:
-            if self.meshes[mesh].elements[element].type in ['ROD2N', 'ROD2N2D']:
-                self.sections[self.meshes[mesh].elements[element].section]['Type'] = 'RodSect'
+            elm = self.meshes[mesh].elements[element]
+            if elm.section not in self.sections:
+                print('\n\tElement', element, 'has no section. It was skipped when writing the sol file.')
+                continue
+            if elm.type in ['ROD2N', 'ROD2N2D']:
+                self.sections[elm.section]['Type'] = 'RodSect'
             elif self.meshes[mesh].elements[element].type in ['BEAM2N', 'BEAM2N2D']:
                 self.sections[self.meshes[mesh].elements[element].section]['Type'] = 'BeamSect'
             elif self.meshes[mesh].elements[element].type in ['TRI3N', 'TRI6N', 'QUAD4N', 'QUAD8N']:
@@ -4975,12 +5579,22 @@ or .sol-files.
                 fobj.write('\n')
         fobj.write('#\n#\n#\n')
         
-        # Dampings if ModalDynamic / SteadyState
+        # Dampings if ModalDynamic / SteadyState / JointHarmonic
         n_damp = 1
         t_damp = {}
         for solution in self.gui.new_solfile['Solution']:
-            if self.meshes[mesh].solutions[solution]['Type'] in ['ModalDynamic', 'SteadyState']:
+            sol_type = self.meshes[mesh].solutions[solution]['Type']
+            if sol_type in ['ModalDynamic', 'SteadyState', 'JointHarmonic']:
                 fobj.write('DAMPING')
+                if sol_type == 'JointHarmonic':
+                    ses = getattr(self.meshes[mesh], 'superelements', {}) or {}
+                    if ses:
+                        first = ses[sorted(ses)[0]]
+                        zeta = first.get('damping', self.meshes[mesh].solutions[solution].get('Zeta', '0.02'))
+                    else:
+                        zeta = self.meshes[mesh].solutions[solution].get('Zeta', '0.02')
+                    fobj.write(', Viscous, damp_'+str(dampings[solution])+', '+str(zeta)+'\n')
+                    continue
                 try:
                     float(self.gui.new_solfile['Solution'][solution]['dampratio'])
                 except ValueError:
@@ -5202,6 +5816,9 @@ or .sol-files.
     Create a displaylist for the currently selected
     lines, faces or volumes.
     '''
+        if geom is not None and geom.get('is_parts'):
+            self._selectedPartGeometryDisplay(geom)
+            return
 
         lines = self.selected_lines
         faces = self.selected_faces
@@ -5242,7 +5859,83 @@ or .sol-files.
         else:
             pass
 
-        glEndList()		
+        glEndList()
+
+
+    def _selectedPartGeometryDisplay(self, geom):
+        '''Red overlay for the STEP entity that is selected.'''
+        lists = geom['displayLists']
+        for key, flag, draw in (
+                ('selected lines', self.linesSelected, self._drawSelectedPartLines),
+                ('selected faces', self.facesSelected, self._drawSelectedPartFaces),
+                ('selected vertices', self.verticesSelected, self._drawSelectedPartVertices),
+                ('selected volumes', self.volumesSelected, self._drawSelectedPartVolumes),
+                ):
+            if not flag:
+                continue
+            old = lists.get(key)
+            if old:
+                glDeleteLists(old, 1)
+            lists[key] = glGenLists(1)
+            glNewList(lists[key], GL_COMPILE)
+            draw(geom)
+            glEndList()
+
+
+    def _drawSelectedPartLines(self, geom):
+        glLineWidth(4.0)
+        glColor3f(0.85, 0.1, 0.1)
+        for line in self.selected_lines.values():
+            if isinstance(line, dict) or len(getattr(line, 'points', [])) < 2:
+                continue
+            glBegin(GL_LINE_STRIP)
+            for p in line.points:
+                glVertex3f(p.x(), p.y(), p.z())
+            glEnd()
+
+
+    def _drawSelectedPartFaces(self, geom):
+        glDisable(GL_CULL_FACE)
+        glColor3f(0.85, 0.15, 0.12)
+        for face in self.selected_faces.values():
+            if isinstance(face, dict):
+                continue
+            nodes = (face.g_mesh or {}).get('nodes') or {}
+            tris = (face.g_mesh or {}).get('elements') or {}
+            glBegin(GL_TRIANGLES)
+            for tri in tris.values():
+                if any(n not in nodes for n in tri[:3]):
+                    continue
+                p0, p1, p2 = nodes[tri[0]], nodes[tri[1]], nodes[tri[2]]
+                glVertex3f(p0[0], p0[1], p0[2])
+                glVertex3f(p1[0], p1[1], p1[2])
+                glVertex3f(p2[0], p2[1], p2[2])
+            glEnd()
+        glEnable(GL_CULL_FACE)
+
+
+    def _drawSelectedPartVertices(self, geom):
+        glPointSize(12.0)
+        glBegin(GL_POINTS)
+        glColor3f(0.9, 0.1, 0.1)
+        for vert in self.selected_vertices.values():
+            glVertex3f(vert.point.x(), vert.point.y(), vert.point.z())
+        glEnd()
+
+
+    def _drawSelectedPartVolumes(self, geom):
+        glDisable(GL_CULL_FACE)
+        glLineWidth(3.0)
+        glColor3f(0.85, 0.1, 0.1)
+        for part in self.selected_volumes.values():
+            for line in part.lines.values():
+                if len(line.points) < 2:
+                    continue
+                glBegin(GL_LINE_STRIP)
+                for p in line.points:
+                    glVertex3f(p.x(), p.y(), p.z())
+                glEnd()
+        glEnable(GL_CULL_FACE)
 
 
     def selectedElementsDisplay(self,mesh):
@@ -5312,6 +6005,72 @@ or .sol-files.
                 glEnd()
 
         glEndList()		
+
+
+    def _surface_outline_coords(self, surf):
+        '''Boundary edges of the filled superelement surface.'''
+        counts = {}
+        corners = surf.get('corners') or []
+        triangles = surf.get('triangles') or []
+        if corners and len(corners) == len(triangles):
+            coord = {}
+            for tri, (ia, ib, ic) in zip(triangles, corners):
+                coord[ia] = tri[0]
+                coord[ib] = tri[1]
+                coord[ic] = tri[2]
+            for ia, ib, ic in corners:
+                for a, b in ((ia, ib), (ib, ic), (ic, ia)):
+                    key = (a, b) if a <= b else (b, a)
+                    counts[key] = counts.get(key, 0) + 1
+            return [(coord[a], coord[b]) for (a, b), n in counts.items() if n == 1 and a in coord and b in coord]
+        for tri in triangles:
+            for i in range(3):
+                a = tri[i]
+                b = tri[(i + 1) % 3]
+                key = (a, b) if a <= b else (b, a)
+                counts[key] = counts.get(key, 0) + 1
+        return [key for key, n in counts.items() if n == 1]
+
+
+    def drawSuperelementSurfaces(self, mesh, wireframe=False):
+        '''
+        Filled surface (or hull) through each superelement's external nodes.
+        Drawn with the mesh so an opened .out file shows the reduced parts.
+        '''
+        surfaces = getattr(mesh, 'superelement_surfaces', None)
+        if not surfaces:
+            return
+        from jointsolve import refresh_superelement_surfaces
+        refresh_superelement_surfaces(mesh)
+        if wireframe:
+            glLineWidth(2.5)
+            for surf in surfaces:
+                red, green, blue = surf['color']
+                glColor3f(red, green, blue)
+                glBegin(GL_LINES)
+                for p0, p1 in self._surface_outline_coords(surf):
+                    glVertex3f(p0[0], p0[1], p0[2])
+                    glVertex3f(p1[0], p1[1], p1[2])
+                glEnd()
+            return
+        glDisable(GL_CULL_FACE)
+        glEnable(GL_POLYGON_OFFSET_FILL)
+        glPolygonOffset(-2.0, -2.0)
+        glEnable(GL_BLEND)
+        glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA)
+        for surf in surfaces:
+            red, green, blue = surf['color']
+            glColor4f(red, green, blue, 0.55)
+            for p0, p1, p2 in surf['triangles']:
+                glBegin(GL_TRIANGLES)
+                emitFlatNormal(p0, p1, p2)
+                glVertex3f(p0[0], p0[1], p0[2])
+                glVertex3f(p1[0], p1[1], p1[2])
+                glVertex3f(p2[0], p2[1], p2[2])
+                glEnd()
+        glDisable(GL_BLEND)
+        glDisable(GL_POLYGON_OFFSET_FILL)
+        glEnable(GL_CULL_FACE)
 
 
     def buildDisplayList(self,mesh,withResults=[None,None,None]):
@@ -5421,6 +6180,7 @@ or .sol-files.
                                    nodes[elements[j].nodes[nodelines[k][1]].number].coord[1][0],
                                    nodes[elements[j].nodes[nodelines[k][1]].number].coord[2][0])
                         glEnd()
+            self.drawSuperelementSurfaces(mesh, wireframe=True)
             glEndList()
 
 
@@ -5491,6 +6251,7 @@ or .sol-files.
 
 
             drawModelBeamCrossSections(elements, nodes, self.sections)
+            self.drawSuperelementSurfaces(mesh, wireframe=False)
 
             glEndList()
 
@@ -6422,8 +7183,10 @@ or .sol-files.
                                                        nodal_scalars, disp_min, disp_max)
                         glEndList()
 
-            elif self.results[newResult].solutions[solution].type in ['ModalDynamic', 'SteadyState']:
+            elif self.results[newResult].solutions[solution].type in ['ModalDynamic', 'SteadyState', 'JointHarmonic']:
 
+                if result == 'animation':
+                    return
                 self.displayLists[solution][result][subresult]['nodes'] = mesh.displayLists['nodes']
                 self.displayLists[solution][result][subresult]['wireframe'] = mesh.displayLists['wireframe']
                 self.displayLists[solution][result][subresult]['shaded'] = mesh.displayLists['shaded']

@@ -19,7 +19,7 @@ import math
 import numpy as np
 import matplotlib.pyplot as plt
 from camera import *
-from contourplot import ColormapTextures, RAINBOW_COLORS
+from contourplot import ColormapTextures, RAINBOW_COLORS, emitFlatNormal
 from resultfields import NODE_DOF_TREE_LABELS, FRF_PART_TREE
 
 try:
@@ -38,6 +38,132 @@ except:
 
 
 _FRF_PART_LABELS = {key: label for label, key in FRF_PART_TREE}
+
+
+def _contact_segment(item, at):
+    '''Line from the slave node to its footprint on the master face.'''
+    if isinstance(item, dict):
+        slave = item.get('slave')
+        masters = item.get('masters') or []
+        p0 = at(slave, None)
+        if p0 is None or not masters:
+            return None
+        foot = np.zeros(3)
+        weight_sum = 0.0
+        for nid, weight in masters:
+            point = at(nid, None)
+            if point is None:
+                return None
+            foot += float(weight) * np.asarray(point, dtype=float)
+            weight_sum += float(weight)
+        if weight_sum <= 0.0:
+            return None
+        foot /= weight_sum
+        return p0, foot
+    slave, master = item
+    p0 = at(slave, (0.0, 0.0, 0.0))
+    p1 = at(master, (0.0, 0.0, 0.0))
+    return p0, p1
+
+
+def _surface_center_and_span(triangles):
+    acc = np.zeros(3)
+    count = 0
+    mins = np.array([np.inf, np.inf, np.inf])
+    maxs = -mins
+    for tri in triangles:
+        for point in tri:
+            p = np.asarray(point, dtype=float)
+            acc += p
+            count += 1
+            mins = np.minimum(mins, p)
+            maxs = np.maximum(maxs, p)
+    center = acc / float(count) if count else np.zeros(3)
+    span = float(np.max(maxs - mins)) if count else 1.0
+    return center, max(span, 1.0e-6)
+
+
+def _oriented_surface(surf):
+    '''
+    Triangle corners wound so the normal points out of the superelement.
+    A closed 3D hull from the mesher is often wound inward, which draws
+    the cavity instead of the outside.
+    '''
+    corners = surf.get('corners') or []
+    triangles = surf.get('triangles') or []
+    if not triangles:
+        return [], []
+    center, span = _surface_center_and_span(triangles)
+    oriented = []
+    normals = []
+    flat_dots = []
+    for i, tri in enumerate(triangles):
+        ids = corners[i] if i < len(corners) else None
+        p0, p1, p2 = [np.asarray(p, dtype=float) for p in tri]
+        normal = np.cross(p1 - p0, p2 - p0)
+        mid = (p0 + p1 + p2) / 3.0
+        flat_dots.append(abs(float(np.dot(normal, mid - center))))
+        if ids is not None and float(np.dot(normal, mid - center)) < 0.0:
+            ids = (ids[0], ids[2], ids[1])
+            normal = -normal
+        oriented.append(ids)
+        normals.append(normal)
+    # A flat sheet has no inside. Keep one consistent side, the + dominant axis.
+    if flat_dots and max(flat_dots) < 1.0e-4 * span * span:
+        total = np.zeros(3)
+        for normal in normals:
+            total += normal
+        axis = int(np.argmax(np.abs(total))) if np.linalg.norm(total) > 0.0 else 2
+        if total[axis] < 0.0:
+            oriented = [
+                (ids[0], ids[2], ids[1]) if ids is not None else None
+                for ids in oriented
+            ]
+            normals = [-normal for normal in normals]
+    return oriented, normals
+
+
+def _surface_outline(surf):
+    '''
+    Outer edges of a superelement.
+
+    A flat sheet uses edges that belong to one triangle. A closed 3D
+    surface has no such edges, so the creases are used instead: an edge
+    where the two faces meet at a real corner, not a diagonal across a
+    flat face.
+    '''
+    oriented, normals = _oriented_surface(surf)
+    if not oriented or any(ids is None for ids in oriented):
+        triangles = surf.get('triangles') or []
+        counts = {}
+        for tri in triangles:
+            for i in range(3):
+                a = tuple(float(v) for v in tri[i])
+                b = tuple(float(v) for v in tri[(i + 1) % 3])
+                key = (a, b) if a <= b else (b, a)
+                counts[key] = counts.get(key, 0) + 1
+        return [key for key, n in counts.items() if n == 1]
+    edge_normals = {}
+    for ids, normal in zip(oriented, normals):
+        ia, ib, ic = ids
+        for a, b in ((ia, ib), (ib, ic), (ic, ia)):
+            key = (a, b) if a <= b else (b, a)
+            edge_normals.setdefault(key, []).append(normal)
+    crease = np.cos(np.radians(25.0))
+    edges = []
+    for key, face_normals in edge_normals.items():
+        if len(face_normals) < 2:
+            edges.append(key)
+            continue
+        n0 = face_normals[0]
+        n1 = face_normals[1]
+        l0 = float(np.linalg.norm(n0))
+        l1 = float(np.linalg.norm(n1))
+        if l0 < 1.0e-12 or l1 < 1.0e-12:
+            continue
+        if float(np.dot(n0, n1)) / (l0 * l1) < crease:
+            edges.append(key)
+    return edges
 
 
 def _series1d(a):
@@ -83,6 +209,26 @@ def _complexPart(entry, part_key):
     return None
 
 
+def _solid_faces(element_type):
+    '''Corner faces used to fill an element.'''
+    faces = {
+        'TRI3N': ((0, 1, 2),),
+        'SHELL3N': ((0, 1, 2),),
+        'QUAD4N': ((0, 1, 2, 3),),
+        'SHELL4N': ((0, 1, 2, 3),),
+        'QUAD8N': ((0, 2, 4, 6),),
+        'SHELL8N': ((0, 2, 4, 6),),
+        'TET4N': ((0, 1, 2), (0, 3, 1), (1, 3, 2), (0, 2, 3)),
+        'TET10N': ((0, 1, 2), (0, 3, 1), (1, 3, 2), (0, 2, 3)),
+        'HEX8N': (
+            (0, 1, 2, 3), (4, 5, 6, 7),
+            (0, 1, 5, 4), (1, 2, 6, 5),
+            (2, 3, 7, 6), (3, 0, 4, 7),
+        ),
+    }
+    return faces.get(element_type, ())
+
+
 class Viewer(QGLWidget):
     '''
 3D viewer for rendering the geometry
@@ -121,6 +267,8 @@ animations, loads, etc.
         self.colormapTextures = ColormapTextures()
         self.viewWireframe = True
         self.viewMeshLines = True
+        self.viewSuperelementsOnly = False
+        self.highlighted_superelement = None
         self.viewLighting = False
         self.lightingConfigured = False
         self.viewMeshTree = True
@@ -279,6 +427,246 @@ animations, loads, etc.
             self.gui.new_load.clear()
 
 
+    def _superelement_mesh(self):
+        mesh = self.currentDisplayList.get('mesh')
+        if mesh is None or mesh == 'None':
+            return None
+        if not getattr(mesh, 'superelement_surfaces', None):
+            return None
+        return mesh
+
+
+    def _cycle_display_scale(self, cycle):
+        '''
+        Size the largest stored displacement to about 15% of the part, then
+        apply the toolbar scale factor (20 is the default, meaning no extra gain).
+        '''
+        peak = 0.0
+        for sample in cycle['samples']:
+            for disp in sample.values():
+                peak = max(peak, disp[0] ** 2 + disp[1] ** 2 + disp[2] ** 2)
+        peak = peak ** 0.5
+        coords = list(cycle['coords'].values())
+        span = 1.0
+        if coords:
+            xs = [c[0] for c in coords]
+            ys = [c[1] for c in coords]
+            zs = [c[2] for c in coords]
+            span = max(max(xs) - min(xs), max(ys) - min(ys), max(zs) - min(zs), 1.0e-6)
+        base = 0.15 * span / max(peak, 1.0e-30)
+        factor = float(getattr(self.model, 'scale_factor', 20.0)) / 20.0
+        return base * factor
+
+
+    def _drawHighlightedSuperelement(self):
+        '''Light green volume, darker green external nodes, over the wireframe.'''
+        hl = getattr(self, 'highlighted_superelement', None)
+        mesh = self.currentDisplayList.get('mesh')
+        if not hl or mesh in (None, 'None'):
+            return
+        elements = getattr(mesh, 'elements', None)
+        nodes = getattr(mesh, 'nodes', None)
+        if not elements or not nodes:
+            return
+        glDisable(GL_LIGHTING)
+        glEnable(GL_BLEND)
+        glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA)
+        glEnable(GL_POLYGON_OFFSET_FILL)
+        glPolygonOffset(-1.0, -1.0)
+        glColor4f(0.65, 0.90, 0.62, 0.45)
+        for eid in hl.get('elements') or []:
+            elm = elements.get(eid)
+            if elm is None:
+                continue
+            for face in _solid_faces(getattr(elm, 'type', '')):
+                if max(face) >= len(elm.nodes):
+                    continue
+                glBegin(GL_POLYGON)
+                for index in face:
+                    nd = elm.nodes[index]
+                    glVertex3f(nd.coord[0][0], nd.coord[1][0], nd.coord[2][0])
+                glEnd()
+        glDisable(GL_POLYGON_OFFSET_FILL)
+        glDisable(GL_BLEND)
+        glPointSize(8.0)
+        glColor3f(0.05, 0.32, 0.10)
+        glBegin(GL_POINTS)
+        for nid in hl.get('nodes') or []:
+            nd = nodes.get(nid)
+            if nd is None:
+                continue
+            glVertex3f(nd.coord[0][0], nd.coord[1][0], nd.coord[2][0])
+        glEnd()
+        glPointSize(5.0)
+
+
+    def _showResonanceAnimation(self, sol, label):
+        '''Show one stored resonance cycle in the superelement view.'''
+        cycles = list(getattr(sol, 'resonance_cycles', None) or [])
+        if not cycles and getattr(sol, 'resonance_cycle', None):
+            cycles = [sol.resonance_cycle]
+        chosen = None
+        for cyc in cycles:
+            if '%.6g Hz' % float(cyc['frequency']) == str(label):
+                chosen = cyc
+                break
+        if chosen is None and cycles:
+            chosen = cycles[0]
+        if chosen is None:
+            print('\n\tNo resonance animation is stored for this solution.')
+            return
+        mesh = sol.mesh
+        mesh.resonance_cycle = chosen
+        self.currentDisplayList['mesh'] = mesh
+        self.currentDisplayList['solution'] = sol.name
+        self.currentDisplayList['result'] = 'animation'
+        self.currentDisplayList['subresult'] = '%.6g Hz' % float(chosen['frequency'])
+        self.viewSuperelementsOnly = True
+        self.viewResults = False
+        self.viewAnimate = False
+        self.viewFrame = int(chosen.get('peak_index', 0))
+        if hasattr(self.gui, 'superelementsAction'):
+            self.gui.superelementsAction.setChecked(True)
+        self.gui.statusBar().showMessage('  ANIMATION  %.6g Hz' % float(chosen['frequency']))
+        print('\n\tAnimation at %.6g Hz. Press Play.' % float(chosen['frequency']))
+
+    def drawSuperelementCycle(self):
+        '''Blue superelement surfaces and orange contact pairs, one cycle frame.'''
+        mesh = self._superelement_mesh()
+        if mesh is None:
+            return
+        from jointsolve import refresh_superelement_surfaces
+        refresh_superelement_surfaces(mesh)
+        cycle = getattr(mesh, 'resonance_cycle', None)
+        sample = None
+        scale = 0.0
+        idx = 0
+        if cycle and cycle.get('samples'):
+            scale = self._cycle_display_scale(cycle)
+            if self.viewAnimate:
+                idx = self.viewFrame % int(cycle['n_samples'])
+            else:
+                idx = int(cycle.get('peak_index', 0)) % int(cycle['n_samples'])
+            sample = cycle['samples'][idx]
+
+        def at(nid, fallback):
+            base = cycle['coords'].get(nid, fallback) if cycle else fallback
+            if base is None or sample is None or nid not in sample:
+                return base
+            disp = sample[nid]
+            return (
+                base[0] + scale * disp[0],
+                base[1] + scale * disp[1],
+                base[2] + scale * disp[2],
+            )
+
+        def triangles_of(surf):
+            oriented, _normals = _oriented_surface(surf)
+            triangles = surf.get('triangles') or []
+            for i, tri in enumerate(triangles):
+                ids = oriented[i] if i < len(oriented) else None
+                if ids is not None:
+                    yield (
+                        at(ids[0], tri[0]),
+                        at(ids[1], tri[1]),
+                        at(ids[2], tri[2]),
+                    )
+                else:
+                    yield tri
+
+        show_faces = self.viewShaded
+        show_lines = self.viewWireframe or (self.viewShaded and self.viewMeshLines)
+        # A 2D sheet is visible from either side. One superelement's
+        # triangles are wound the other way, and culling would hide them.
+        glDisable(GL_CULL_FACE)
+        if show_faces:
+            self.disableSurfaceLighting()
+            glEnable(GL_POLYGON_OFFSET_FILL)
+            glPolygonOffset(1.0, 1.0)
+            glEnable(GL_BLEND)
+            glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA)
+            glColor4f(0.20, 0.45, 0.90, 0.88)
+            for surf in mesh.superelement_surfaces:
+                for p0, p1, p2 in triangles_of(surf):
+                    glBegin(GL_TRIANGLES)
+                    emitFlatNormal(p0, p1, p2)
+                    glVertex3f(p0[0], p0[1], p0[2])
+                    glVertex3f(p1[0], p1[1], p1[2])
+                    glVertex3f(p2[0], p2[1], p2[2])
+                    glEnd()
+            glDisable(GL_BLEND)
+            glDisable(GL_POLYGON_OFFSET_FILL)
+
+        if show_lines:
+            glLineWidth(1.5)
+            glColor3f(0.05, 0.15, 0.45)
+            glBegin(GL_LINES)
+            for surf in mesh.superelement_surfaces:
+                use_nodes = bool(surf.get('corners'))
+                for a, b in _surface_outline(surf):
+                    if use_nodes:
+                        p0 = at(a, None)
+                        p1 = at(b, None)
+                    else:
+                        p0, p1 = a, b
+                    if p0 is None or p1 is None:
+                        continue
+                    glVertex3f(p0[0], p0[1], p0[2])
+                    glVertex3f(p1[0], p1[1], p1[2])
+            glEnd()
+
+        if self.viewNodes:
+            node_ids = []
+            if cycle and cycle.get('nodes'):
+                node_ids = list(cycle['nodes'])
+            else:
+                seen = set()
+                for surf in mesh.superelement_surfaces:
+                    for nid in surf.get('nodes') or []:
+                        if nid not in seen:
+                            seen.add(nid)
+                            node_ids.append(nid)
+            glPointSize(6.0)
+            glColor3f(0.05, 0.10, 0.05)
+            glBegin(GL_POINTS)
+            for nid in node_ids:
+                p = at(nid, None)
+                if p is None:
+                    continue
+                glVertex3f(p[0], p[1], p[2])
+            glEnd()
+        glEnable(GL_CULL_FACE)
+
+        contacts = (cycle or {}).get('contacts') or []
+        if contacts and (show_faces or show_lines):
+            glColor3f(0.95, 0.42, 0.08)
+            glLineWidth(3.0)
+            glBegin(GL_LINES)
+            drawn = []
+            for item in contacts:
+                ends = _contact_segment(item, at)
+                if ends is None:
+                    continue
+                p0, p1 = ends
+                drawn.append((p0, p1))
+                glVertex3f(p0[0], p0[1], p0[2])
+                glVertex3f(p1[0], p1[1], p1[2])
+            glEnd()
+            glPointSize(7.0)
+            glBegin(GL_POINTS)
+            for p0, p1 in drawn:
+                glVertex3f(p0[0], p0[1], p0[2])
+                glVertex3f(p1[0], p1[1], p1[2])
+            glEnd()
+
+        if cycle:
+            label = 'Superelements   %.4g Hz' % cycle['frequency']
+            if self.viewAnimate:
+                label += '    frame %d / %d' % (idx + 1, int(cycle['n_samples']))
+            glColor3f(0.1, 0.15, 0.25)
+            self.renderText(12, int(self.height) - 28, label, QtGui.QFont('helvetica', 12))
+
+
     def drawSolutionOverlays(self):
         '''
     Draw boundary / constraint / load display lists for the current
@@ -430,6 +818,7 @@ animations, loads, etc.
         if len(self.gui.new_solution) > 2:
             self.model.createSolution()
             self.gui.new_solution.clear()
+            self.gui.edit_context = {}
             mesh_tree_dirty = True
 
         if len(self.gui.new_boundary) > 2:
@@ -507,6 +896,12 @@ animations, loads, etc.
         if len(self.gui.new_point_mass) > 1:
             self.model.createNewPointMass()
             self.gui.new_point_mass.clear()
+
+        if len(getattr(self.gui, 'new_superelement', {})) > 1:
+            self.model.applySuperelement()
+            self.gui.new_superelement.clear()
+            self.gui.edit_context = {}
+            mesh_tree_dirty = True
             mesh_tree_dirty = True
 
         if len(self.gui.new_extrusion) > 1:
@@ -538,6 +933,14 @@ animations, loads, etc.
             for newResult in self.model.results:
                 if solution in self.model.results[newResult].solutions:
                     newResults = newResult
+            if result == 'animation' and newResults != 'None':
+                sol = self.model.results[newResults].solutions[solution]
+                self._showResonanceAnimation(sol, subresult)
+                self.viewNewResults = False
+                self.viewLoadingMessage = False
+                self.gui.refreshMeshTree()
+                self.update()
+                return
             hasNoDisplayList = False
             if solution in self.model.displayLists:
                 if result in self.model.displayLists[solution]:
@@ -569,7 +972,7 @@ animations, loads, etc.
                         part = self.gui.current_results.get('Part')
                     if sol.type == 'ModalDynamic':
                         self._plotModalDynamic(sol, solution, result, subresult, component)
-                    elif sol.type == 'SteadyState':
+                    elif sol.type == 'SteadyState' or sol.type == 'JointHarmonic':
                         self._plotSteadyState(sol, solution, result, subresult, component, part)
             self.gui.updateDisplayList(False,False,True)
             self.gui.statusBar().showMessage('  RESULTS  ')
@@ -654,11 +1057,14 @@ animations, loads, etc.
         if component:
             ylab = '%s %s' % (result, _dofLabel(component) if not is_element else component)
         plt.ylabel('%s %s' % (ylab, _FRF_PART_LABELS.get(part_key, part_key).lower()))
-        plt.title('SteadyState FRF: ' + solution)
+        title = 'JointHarmonic FRF' if getattr(sol, 'type', '') == 'JointHarmonic' else 'SteadyState FRF'
+        plt.title(title + ': ' + solution)
         plt.legend()
         plt.show()
 
     def paintGL(self):
+        if getattr(self.gui, 'suspend_viewer', False):
+            return
 
         # Render all 3D objects
         glMatrixMode( GL_PROJECTION )
@@ -698,9 +1104,9 @@ animations, loads, etc.
                 self.viewLoadingMessage = True
                 self.update()
             else:
-                if '.step' in self.gui.new_file_import['file'] or \
-                    '.stp' in self.gui.new_file_import['file']:
-                    self.model.importGeometry(self.gui.new_file_import['file'])
+                low = self.gui.new_file_import['file'].lower()
+                if low.endswith('.step') or low.endswith('.stp'):
+                    self.model.importStepAssembly(self.gui.new_file_import['file'])
                 else:
                     self.model.importMesh(self.gui.new_file_import['file'])
                 self.viewLoadingMessage = False
@@ -729,6 +1135,11 @@ animations, loads, etc.
         # Dialog results and import view switches: build display lists here
         # (OpenGL context is current inside paintGL).
         self.applyPendingDialogActions()
+        pending_geom = getattr(self.gui, 'pending_geometry_rebuild', None)
+        if pending_geom:
+            self.gui.pending_geometry_rebuild = None
+            if pending_geom in self.model.meshes:
+                self.model.rebuildPartGeometryDisplay(pending_geom)
 
         if self.modelCentered:
             glTranslatef(-(self.currentDisplayList['view scope']['max'][0]+self.currentDisplayList['view scope']['min'][0])/2.,
@@ -786,7 +1197,16 @@ animations, loads, etc.
         else:
             pass
 
-        if self.viewNodes:
+        if self.viewGeometry:
+            geom = self.currentDisplayList.get('geometry')
+            if geom and geom.get('is_parts') and not self.viewNodes:
+                seed_list = geom.get('displayLists', {}).get('nodes')
+                if seed_list:
+                    glCallList(seed_list)
+
+        se_only = self.viewSuperelementsOnly and self._superelement_mesh() is not None
+
+        if self.viewNodes and not se_only:
             if self.currentDisplayList['result'] in ('modeshapes', 'energydensity') and self.viewResults:
                 dl = self.model.displayLists[self.currentDisplayList['solution']] \
                         [self.currentDisplayList['result']][self.currentDisplayList['subresult']]
@@ -799,7 +1219,9 @@ animations, loads, etc.
             else:
                 pass
 
-        if self.viewShaded:
+        if se_only:
+            self.drawSuperelementCycle()
+        elif self.viewShaded:
             # Push filled faces slightly away in depth so coplanar edge lines stay visible
             glEnable(GL_POLYGON_OFFSET_FILL)
             glPolygonOffset(1.0, 1.0)
@@ -841,6 +1263,11 @@ animations, loads, etc.
                 if self.viewMeshLines and self.currentDisplayList['displaylist']['wireframe'] != None:
                     glCallList(self.currentDisplayList['displaylist']['wireframe'])
         elif self.viewWireframe:
+            fade_wire = bool(getattr(self, 'highlighted_superelement', None))
+            if fade_wire:
+                glEnable(GL_BLEND)
+                glBlendFunc(GL_CONSTANT_ALPHA, GL_ONE_MINUS_CONSTANT_ALPHA)
+                glBlendColor(0.0, 0.0, 0.0, 0.3)
             if not self.viewMeshLines:
                 pass
             elif self.currentDisplayList['result'] in ('modeshapes', 'energydensity') and self.viewResults:
@@ -853,6 +1280,9 @@ animations, loads, etc.
             else:
                 if self.currentDisplayList['displaylist']['wireframe'] != None:
                     glCallList(self.currentDisplayList['displaylist']['wireframe'])
+            if fade_wire:
+                glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA)
+                glDisable(GL_BLEND)
         else:
             pass
 
@@ -860,6 +1290,8 @@ animations, loads, etc.
         # wireframe/shaded geometry hides them via the depth buffer.
         if self.viewBoundaries or self.viewConstraints or self.viewLoads or self.viewSolutions:
             self.drawSolutionOverlays()
+
+        self._drawHighlightedSuperelement()
 
         if self.model.nodesSelected:
             glPointSize(10.0)
@@ -895,6 +1327,22 @@ animations, loads, etc.
             else:
                 self.model.selected_faces.clear()
                 self.model.facesSelected = False
+
+        elif self.model.verticesSelected:
+            geom = self.currentDisplayList.get('geometry')
+            vert_list = None
+            if geom:
+                vert_list = geom.get('displayLists', {}).get('selected vertices')
+            if vert_list:
+                glCallList(vert_list)
+
+        elif self.model.volumesSelected:
+            geom = self.currentDisplayList.get('geometry')
+            vol_list = None
+            if geom:
+                vol_list = geom.get('displayLists', {}).get('selected volumes')
+            if vol_list:
+                glCallList(vol_list)
 
         else:
             pass
@@ -1023,6 +1471,18 @@ animations, loads, etc.
             if self.activeSelection == True:
                 self.drawRectangle()
 
+        if self.viewAnimate and self.viewSuperelementsOnly:
+            mesh = self._superelement_mesh()
+            cycle = getattr(mesh, 'resonance_cycle', None) if mesh is not None else None
+            if not cycle or not cycle.get('samples'):
+                self.viewAnimate = False
+            else:
+                self.viewFrame = (self.viewFrame + 1) % int(cycle['n_samples'])
+                speeds = self.viewAnimationSpeed
+                # 16 frames was the original cycle. Extra frames keep the same period.
+                time.sleep(speeds[self.viewFrame % len(speeds)] * 16.0 / float(cycle['n_samples']))
+                self.update()
+
         if self.viewAnimate == True and self.currentDisplayList['result'] in ('modeshapes', 'energydensity'):
             dl = self.model.displayLists.get(self.currentDisplayList['solution'], {}) \
                     .get(self.currentDisplayList['result'], {}) \
@@ -1105,6 +1565,7 @@ animations, loads, etc.
                     self.camera.orbit(self.oldx,self.oldy,mouseEvent.x(),mouseEvent.y())
                 else:
                     self.activeSelection = True
+                    self.selectionDragged = True
                     self.selectionRectangleEnd = [mouseEvent.x(), mouseEvent.y()]
             elif int(mouseEvent.buttons()) & QtCore.Qt.RightButton :
                 self.camera.dollyCameraForward( 3*(delta_x+delta_y), False )
@@ -1120,12 +1581,21 @@ animations, loads, etc.
         self.model.elementsSelected = False
         self.model.selected_nodes.clear()
         self.model.nodesSelected = False
+        self.model.selected_lines.clear()
+        self.model.linesSelected = False
+        self.model.selected_faces.clear()
+        self.model.facesSelected = False
+        self.model.selected_vertices.clear()
+        self.model.verticesSelected = False
+        self.model.selected_volumes.clear()
+        self.model.volumesSelected = False
         self.update()
 
 
     def mousePressEvent(self, e):
         if self.mouseButtonPressed == False:
             self.selectionRectangleStart = [e.x(), e.y()]
+            self.selectionDragged = False
         self.mouseButtonPressed = True
 
 
@@ -1133,6 +1603,13 @@ animations, loads, etc.
         self.mouseButtonPressed = False
         if self.activeSelection and self.viewGeometry:
             geom =  self.currentDisplayList['geometry']
+            if geom is not None and geom.get('is_parts'):
+                if not getattr(self, 'selectionDragged', False):
+                    self.selectionRectangleEnd = [e.x(), e.y()]
+                self.selectPartGeometry(geom)
+                self.activeSelection = False
+                self.update()
+                return
             selected_lines = self.lineSelect()
             for line in geom['lines']:
                 if line in selected_lines:
@@ -1248,6 +1725,349 @@ animations, loads, etc.
         else:
             pass
         
+
+    def _selectionFrustum(self):
+        '''World-space frustum of the selection rectangle.'''
+        x0, y0 = self.selectionRectangleStart
+        x1, y1 = self.selectionRectangleEnd
+        if x1 < x0:
+            xs = [x1, x0, x1, x0]
+        else:
+            xs = [x0, x1, x0, x1]
+        if y1 < y0:
+            ys = [self.height - y1, self.height - y1, self.height - y0, self.height - y0]
+        else:
+            ys = [self.height - y0, self.height - y0, self.height - y1, self.height - y1]
+        startpoint = [(0., 0., 0.)] * 4
+        endpoint = [(0., 0., 0.)] * 4
+        for i in range(4):
+            try:
+                startpoint[i] = gluUnProject(xs[i], ys[i], 0., self.view_matrix, self.projection, self.viewport)
+                endpoint[i] = gluUnProject(xs[i], ys[i], 1., self.view_matrix, self.projection, self.viewport)
+            except ValueError:
+                return None
+        P = np.zeros((8, 3))
+        P[0] = np.array(startpoint[0])
+        P[1] = np.array(startpoint[1])
+        P[2] = np.array(startpoint[2])
+        P[3] = np.array(startpoint[3])
+        P[4] = np.array(endpoint[0])
+        P[5] = np.array(endpoint[1])
+        P[6] = np.array(endpoint[2])
+        P[7] = np.array(endpoint[3])
+        frustum = [
+            np.cross((P[5] - P[1]), (P[4] - P[0])),
+            np.cross((P[7] - P[3]), (P[5] - P[1])),
+            np.cross((P[6] - P[2]), (P[7] - P[3])),
+            np.cross((P[4] - P[0]), (P[6] - P[2])),
+        ]
+        return P, frustum
+
+
+    def _pointInsideFrustum(self, xyz, P, frustum):
+        if self.modelCentered:
+            origin = self.coordSys0_centered.origin
+            point = np.array([
+                xyz[0] + origin.x(), xyz[1] + origin.y(), xyz[2] + origin.z()])
+        else:
+            point = np.array([xyz[0], xyz[1], xyz[2]], dtype=float)
+        if np.dot(P[0] - point, frustum[0]) < 0:
+            return False
+        if np.dot(P[1] - point, frustum[1]) < 0:
+            return False
+        if np.dot(P[3] - point, frustum[2]) < 0:
+            return False
+        if np.dot(P[2] - point, frustum[3]) < 0:
+            return False
+        return True
+
+
+    def _storeGeometryHits(self, kind, hits):
+        buckets = {
+            'lines': (self.model.selected_lines, 'linesSelected'),
+            'faces': (self.model.selected_faces, 'facesSelected'),
+            'vertices': (self.model.selected_vertices, 'verticesSelected'),
+            'volumes': (self.model.selected_volumes, 'volumesSelected'),
+        }
+        for name, (store, flag) in buckets.items():
+            if name == kind:
+                continue
+            store.clear()
+            setattr(self.model, flag, False)
+        store, flag = buckets[kind]
+        if self.activeSHIFT:
+            store.update(hits)
+        elif self.activeCTRL:
+            for key in hits:
+                if key in store:
+                    del store[key]
+        else:
+            store.clear()
+            store.update(hits)
+        setattr(self.model, flag, len(store) != 0)
+        self.model.nodesSelected = False
+        self.model.elementsSelected = False
+
+
+    def _toPickSpace(self, xyz):
+        '''Model point in the same space as the matrices captured before centering.'''
+        if self.modelCentered:
+            origin = self.coordSys0_centered.origin
+            return np.array([
+                float(xyz[0]) + origin.x(),
+                float(xyz[1]) + origin.y(),
+                float(xyz[2]) + origin.z()], dtype=float)
+        return np.array([float(xyz[0]), float(xyz[1]), float(xyz[2])], dtype=float)
+
+
+    def _pickRay(self, sx, sy):
+        vy = float(self.height) - float(sy)
+        try:
+            near = gluUnProject(float(sx), vy, 0., self.view_matrix, self.projection, self.viewport)
+            far = gluUnProject(float(sx), vy, 1., self.view_matrix, self.projection, self.viewport)
+        except (ValueError, TypeError):
+            return None
+        if near is None or far is None:
+            return None
+        ro = np.array(near, dtype=float)
+        rd = np.array(far, dtype=float) - ro
+        length = float(np.linalg.norm(rd))
+        if length < 1e-12:
+            return None
+        return ro, rd / length
+
+
+    def _projectPick(self, xyz):
+        p = self._toPickSpace(xyz)
+        try:
+            win = gluProject(
+                float(p[0]), float(p[1]), float(p[2]),
+                self.view_matrix, self.projection, self.viewport)
+        except (ValueError, TypeError):
+            return None
+        if win is None:
+            return None
+        return (float(win[0]), float(self.height) - float(win[1]), float(win[2]))
+
+
+    @staticmethod
+    def _pixelDistPoint(sx, sy, win):
+        return math.hypot(float(sx) - win[0], float(sy) - win[1])
+
+
+    @staticmethod
+    def _pixelDistSegment(sx, sy, a, b):
+        dx = b[0] - a[0]
+        dy = b[1] - a[1]
+        len2 = dx * dx + dy * dy
+        if len2 < 1e-12:
+            t = 0.0
+        else:
+            t = ((float(sx) - a[0]) * dx + (float(sy) - a[1]) * dy) / len2
+            if t < 0.0:
+                t = 0.0
+            elif t > 1.0:
+                t = 1.0
+        depth = a[2] + t * (b[2] - a[2])
+        return math.hypot(float(sx) - (a[0] + t * dx), float(sy) - (a[1] + t * dy)), depth
+
+
+    @staticmethod
+    def _rayTriangleT(ro, rd, v0, v1, v2, eps=1e-7):
+        edge1 = v1 - v0
+        edge2 = v2 - v0
+        h = np.cross(rd, edge2)
+        a = float(np.dot(edge1, h))
+        if -eps < a < eps:
+            return None
+        f = 1.0 / a
+        s = ro - v0
+        u = f * float(np.dot(s, h))
+        if u < 0.0 or u > 1.0:
+            return None
+        q = np.cross(s, edge1)
+        v = f * float(np.dot(rd, q))
+        if v < 0.0 or u + v > 1.0:
+            return None
+        t = f * float(np.dot(edge2, q))
+        if t > eps:
+            return t
+        return None
+
+
+    def _faceHitT(self, face, ro, rd):
+        nodes = (face.g_mesh or {}).get('nodes') or {}
+        tris = (face.g_mesh or {}).get('elements') or {}
+        best = None
+        for tri in tris.values():
+            if len(tri) < 3 or any(n not in nodes for n in tri[:3]):
+                continue
+            t = self._rayTriangleT(
+                ro, rd,
+                self._toPickSpace(nodes[tri[0]]),
+                self._toPickSpace(nodes[tri[1]]),
+                self._toPickSpace(nodes[tri[2]]))
+            if t is not None and (best is None or t < best):
+                best = t
+        return best
+
+
+    def _clickVertex(self, geom, sx, sy):
+        best = None
+        for key, vert in geom['vertices'].items():
+            win = self._projectPick((vert.point.x(), vert.point.y(), vert.point.z()))
+            if win is None:
+                continue
+            dist = self._pixelDistPoint(sx, sy, win)
+            if dist > 10.0:
+                continue
+            cand = (dist, win[2])
+            if best is None or cand < best[0]:
+                best = (cand, key, vert)
+        if best is None:
+            return {}
+        return {best[1]: best[2]}
+
+
+    def _clickLine(self, geom, sx, sy):
+        best = None
+        for key, line in geom['lines'].items():
+            pts = line.points
+            for i in range(len(pts) - 1):
+                a = self._projectPick((pts[i].x(), pts[i].y(), pts[i].z()))
+                b = self._projectPick((pts[i + 1].x(), pts[i + 1].y(), pts[i + 1].z()))
+                if a is None or b is None:
+                    continue
+                dist, depth = self._pixelDistSegment(sx, sy, a, b)
+                if dist > 10.0:
+                    continue
+                cand = (dist, depth)
+                if best is None or cand < best[0]:
+                    best = (cand, key, line)
+        if best is None:
+            return {}
+        return {best[1]: best[2]}
+
+
+    def _clickFace(self, geom, sx, sy):
+        ray = self._pickRay(sx, sy)
+        if ray is None:
+            return {}
+        ro, rd = ray
+        best = None
+        for key, face in geom['faces'].items():
+            t = self._faceHitT(face, ro, rd)
+            if t is None:
+                continue
+            if best is None or t < best[0]:
+                best = (t, key, face)
+        if best is None:
+            return {}
+        return {best[1]: best[2]}
+
+
+    def _clickVolume(self, geom, sx, sy):
+        ray = self._pickRay(sx, sy)
+        if ray is None:
+            return {}
+        ro, rd = ray
+        best = None
+        for key, face in geom['faces'].items():
+            t = self._faceHitT(face, ro, rd)
+            if t is None:
+                continue
+            if best is None or t < best[0]:
+                best = (t, key[0])
+        if best is None:
+            return {}
+        name = best[1]
+        part = geom['volumes'].get(name)
+        if part is None:
+            return {}
+        return {name: part}
+
+
+    def _boxVertices(self, geom, P, frustum):
+        hits = {}
+        for key, vert in geom['vertices'].items():
+            xyz = (vert.point.x(), vert.point.y(), vert.point.z())
+            if self._pointInsideFrustum(xyz, P, frustum):
+                hits[key] = vert
+        return hits
+
+
+    def _boxLines(self, geom, P, frustum):
+        hits = {}
+        for key, line in geom['lines'].items():
+            for p in line.points:
+                if self._pointInsideFrustum((p.x(), p.y(), p.z()), P, frustum):
+                    hits[key] = line
+                    break
+        return hits
+
+
+    def _boxFaces(self, geom, P, frustum):
+        hits = {}
+        for key, face in geom['faces'].items():
+            c = face.centroid_np
+            if c is None:
+                continue
+            if self._pointInsideFrustum((float(c[0]), float(c[1]), float(c[2])), P, frustum):
+                hits[key] = face
+        return hits
+
+
+    def _boxVolumes(self, geom, P, frustum):
+        hits = {}
+        for name, part in geom['volumes'].items():
+            scope = getattr(part, 'view_scope', None)
+            if not scope:
+                continue
+            center = (
+                0.5 * (scope['max'][0] + scope['min'][0]),
+                0.5 * (scope['max'][1] + scope['min'][1]),
+                0.5 * (scope['max'][2] + scope['min'][2]),
+            )
+            if self._pointInsideFrustum(center, P, frustum):
+                hits[name] = part
+        return hits
+
+
+    def selectPartGeometry(self, geom):
+        '''
+        Point-pick one vertex, line, face or volume.
+        A drag selects every entity of that kind inside the box.
+        '''
+        x0, y0 = self.selectionRectangleStart
+        x1, y1 = self.selectionRectangleEnd
+        mode = self.model.geoSelectOption
+        small = abs(x1 - x0) <= 12 and abs(y1 - y0) <= 12
+        if small:
+            if mode == 'Vertices':
+                hits, kind = self._clickVertex(geom, x1, y1), 'vertices'
+            elif mode == 'Faces':
+                hits, kind = self._clickFace(geom, x1, y1), 'faces'
+            elif mode == 'Volumes':
+                hits, kind = self._clickVolume(geom, x1, y1), 'volumes'
+            else:
+                hits, kind = self._clickLine(geom, x1, y1), 'lines'
+        else:
+            found = self._selectionFrustum()
+            if found is None:
+                return
+            P, frustum = found
+            if mode == 'Vertices':
+                hits, kind = self._boxVertices(geom, P, frustum), 'vertices'
+            elif mode == 'Faces':
+                hits, kind = self._boxFaces(geom, P, frustum), 'faces'
+            elif mode == 'Volumes':
+                hits, kind = self._boxVolumes(geom, P, frustum), 'volumes'
+            else:
+                hits, kind = self._boxLines(geom, P, frustum), 'lines'
+        self._storeGeometryHits(kind, hits)
+        self.makeCurrent()
+        self.model.selectedGeometryDisplay(geom)
+
 
     def lineSelect(self):
         if self.currentDisplayList['geometry'] != None:
