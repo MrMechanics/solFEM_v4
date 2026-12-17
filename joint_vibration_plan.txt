@@ -1,0 +1,268 @@
+Implementation plan: joint vibration in solFEM_v4
+==================================================
+
+Read joint_vibration_summary.txt for the reasoning. This file is the
+build order. Each phase ends with a check that must pass before the next
+phase starts. Do not start the interface until phase 6 passes on a
+scripted .sol file.
+
+
+Decisions already made
+----------------------
+- One new solution type, named JointHarmonic. It reduces each part,
+  applies bolt ties and flange contact, preloads, then runs harmonic
+  balance. Newmark on the same reduced system is a debug path of the
+  same solution, used to check one frequency before any sweep is trusted.
+- Craig-Bampton, not Guyan. Boundary degrees of freedom plus fixed-interface
+  modes.
+- Bolt pairs become one shared degree of freedom. Do not reuse the
+  TouchLock Lagrange rows for this. Do reuse TouchLock's node pairing.
+- First contact law: matched node-to-node, frictionless, penalty in
+  compression, zero force in separation. Normal is the element-face normal
+  at the retained node, stored when the superelement is built.
+- Mass stays lumped. Project it; do not assemble a consistent mass.
+- H = 5 harmonics to start. Frequency sweep at fixed base acceleration,
+  one sweep per g-level. No arc-length continuation in the first cut.
+- Interior metal stays linear. The only nonlinearity is the contact force.
+- Stress uses the existing element routine on a recovered full displacement.
+
+
+Out of scope until the checks above pass
+----------------------------------------
+- Friction and Jenkins elements.
+- Node-to-surface contact for non-matching meshes.
+- Arc-length continuation.
+- Random vibration and a shock-specific result page. The Newmark path
+  is still built, because harmonic balance is checked against it.
+- Consistent mass.
+- Changing ModalDynamic or SteadyState.
+
+
+Where the code goes
+-------------------
+New files
+  Objects/superelement.py
+      Partition, constraint modes, fixed-interface modes, reduced
+      matrices, recovery of a full displacement vector.
+  Objects/jointcontact.py
+      Node-to-node gap, penalty force, tangent. Used by preload,
+      Newmark, and harmonic balance so all three see one contact law.
+  Objects/harmoniceq.py
+      Fourier packing, alternating frequency-time, Newton residual
+      and tangent, frequency sweep.
+
+Existing files
+  Objects/solutions.py
+      class JointHarmonic. Owns the reduced system, preload, the
+      Newmark check, the sweep, and result storage. Follow the shape
+      of SteadyState for frequency data and HistoryResultMixin for
+      requested nodes and elements.
+  Objects/reader.py
+      New solution type and the keywords below. Same style as the
+      FREQUENCY and EIGENSOL blocks.
+  Modules/solFEM.py
+      One branch next to the SteadyState branch, around the existing
+      "Unknown solution type" exit. Assemble K and M per mesh first,
+      with the routines already in this file, then call the solution.
+  Modules/guiFEM.py
+      A dialog next to solveSteadyState. Do this last.
+  work_directory/
+      Small .sol fixtures for the checks. No STEP files in the first
+      fixtures; build them from a few elements so the answers are known.
+
+
+Keywords to add
+---------------
+SOLUTION, <name>, JointHarmonic
+RETAIN, <nodeset>
+    Boundary nodes of that part. Required.
+MODES, <n>
+    Fixed-interface modes to keep. Required.
+BOLT, <nodeset A>, <nodeset B>, <tolerance>
+    Pairs within tolerance become shared degrees of freedom.
+CONTACT, <nodeset A>, <nodeset B>, <tolerance>, <penalty>
+    Remaining flange pairs. Penalty is the contact stiffness.
+PRELOAD, <load name already defined>
+    Static bolt load, solved before the sweep.
+BASE, <nodeset>, <dof 1-3>, <acceleration amplitude>
+    Shaker input. One harmonic.
+LEVELS, <g1>, <g2>, ...
+    Multipliers on the base amplitude. One sweep each.
+FREQUENCY, <fmin>, <fmax>, <n>, <bias>
+    Same meaning as SteadyState.
+HARMONICS, <H>
+    Default 5.
+DAMPING, <zeta on the fixed-interface modes>
+RESULTS and the existing nodeset / elementset requests
+    disp, accl, strs. Same result names as SteadyState.
+
+
+Phase 1 — reduce one part
+-------------------------
+Implement Objects/superelement.py against a single mesh that already
+has K and M assembled.
+
+1. Build index lists B and I from RETAIN and from fixedDOFs.
+2. Factor K_ii once.
+3. Constraint modes: K_ii Ψ = -K_ib, one column per boundary DOF.
+4. Fixed-interface modes: eigsh on K_ii, M_ii, same call Eigenmodes
+   already makes (sigma=0, which='LM'). Mass-normalize them.
+5. Form K_red and M_red. K_red is the Guyan block plus diag(ω²).
+   M_red = Φᵀ M Φ with M diagonal.
+6. Store Ψ, the mode shapes, and the DOF map so a reduced vector can
+   be expanded to a full mesh vector.
+
+Check A. Static. Apply a load only on retained nodes of one part.
+Solve the reduced stiffness. Expand. Compare with a full static
+solution of the same mesh. Displacements on the retained nodes should
+match to solver tolerance. Guyan is exact for statics; a mismatch is
+an indexing bug.
+
+Check B. Dynamic. Frequencies of the reduced part, with the boundary
+free or fixed the same way as a full Eigenmodes run, against that
+Eigenmodes run. The kept fixed-interface modes must reproduce the
+full-model frequencies when the boundary is clamped. With the boundary
+free, the lowest frequencies should land close, and get closer as more
+modes are kept.
+
+
+Phase 2 — two parts, fully tied, linear
+---------------------------------------
+Assemble two reduced parts. Pair every flange node with BOLT logic and
+share those degrees of freedom. No contact yet.
+
+Check C. Linear steady-state base acceleration on the reduced model
+against a SteadyState run of the same two meshes with TouchLock on the
+flange. Compare one retained response node over the frequency list.
+This proves the residual assembly, the shared degrees of freedom, and
+the base-acceleration load. Do not go on while this disagrees.
+
+
+Phase 3 — contact and preload
+-----------------------------
+Implement Objects/jointcontact.py.
+
+At each retained pair store the master node, the slave node, the unit
+normal, and the penalty. Gap is the relative displacement along the
+normal, measured from the meshed position. Closed: force = penalty *
+penetration, tangent = penalty along the normal. Open: force = 0,
+tangent = 0.
+
+Preload is Newton on the reduced system with inertia omitted:
+    K u + F_contact(u) = F_bolt
+Reuse a simple residual loop. Cut the step if a iteration diverges.
+The superelement K never changes. Only the contact tangent changes.
+
+Check D. Two blocks, or two coarse meshes, pressed together by the
+preload. Nodes in the bolt set stay closed. A node far from the bolts,
+pulled by a small extra force, opens, and a node pushed into the face
+takes penalty force. Reaction through the contact pairs balances the
+applied load.
+
+
+Phase 4 — Newmark on the reduced system
+---------------------------------------
+On the preloaded state, integrate
+
+    M a + C v + K u + F_contact(u) = F_base(t)
+
+Newmark writes a and v from the unknown displacement. Newton uses
+K plus the current contact tangent plus the Newmark mass and damping
+terms. C is zeta on the modal coordinates only; boundary-to-boundary
+damping is zero in the first cut.
+
+F_base is the base acceleration applied as inertia loading on the
+retained base nodes, one sine.
+
+Check E. Low amplitude, preload high enough that nothing opens.
+The settled cycle matches the linear Phase 2 response at that
+frequency. Then raise the amplitude until a monitored flange node
+opens for part of the cycle. The displacement waveform is no longer
+a pure sine.
+
+
+Phase 5 — harmonic balance
+--------------------------
+Implement Objects/harmoniceq.py and call it from JointHarmonic.
+
+Unknowns: for each reduced degree of freedom, a constant plus H
+cosine/sine pairs. Pack them into one real vector.
+
+Linear block of harmonic k:
+    (K - (kω)² M) on the cosine and sine coefficients,
+    with modal damping as the matching velocity term.
+Harmonic 0 is K plus the contact constant term.
+The base acceleration occupies harmonic 1 only.
+
+Alternating frequency-time:
+    inverse FFT of the current coefficients,
+    jointcontact at each sample,
+    FFT of the contact force back to coefficients.
+Newton on the stacked residual. A finite-difference tangent is
+acceptable for the first version if the analytic tangent of the
+penalty is slow to derive; the contact status is piecewise constant,
+so the analytic tangent is the penalty on samples that are closed
+and should replace the finite-difference version once Check F passes.
+
+Check F. One frequency, one level, the opening case from Check E.
+The harmonic-balance cycle and the settled Newmark cycle agree on
+the monitored node, including at least the constant term and the
+second harmonic, not only the fundamental.
+
+
+Phase 6 — the curves
+--------------------
+Sweep FREQUENCY at each LEVEL. Store, per frequency and level, the
+Fourier coefficients of every requested retained node.
+
+Displacement curve: magnitude and phase of each harmonic.
+Acceleration curve: harmonic k multiplied by -(kω)².
+Write the same text-file style SteadyState already writes, with an
+extra column for the level and for the harmonic index. Fundamental
+transmissibility is acceleration harmonic 1 divided by the base
+acceleration.
+
+Stress: expand u_interior = Ψ u_boundary + Φ q at the samples of one
+cycle, or from each displacement harmonic separately since interior
+stress is linear in displacement. Call the existing element stress
+routine. Contact force is written from the gap samples, not from
+element stress.
+
+Check G. On the opening case, the fundamental acceleration curve
+versus frequency moves relative to the linear Phase 2 curve when the
+level is raised, and harmonic 2 is nonzero. Stress at a retained
+element on the linear (low-level) run matches a SteadyState stress
+at the same element closely enough to trust the recovery indexing.
+
+
+Phase 7 — input deck and interface
+----------------------------------
+Wire the keywords in reader.py and the branch in solFEM.py. This can
+be started earlier for phases 1–2 if it makes the checks easier to
+rerun, but the dialog waits until Check G.
+
+guiFEM.solveJointHarmonic mirrors solveSteadyState:
+name, meshes, retained nodesets, bolt pairs, contact pairs, penalty,
+preload, base nodeset and direction, levels, frequency list, H,
+results. Writing the .sol text is enough; the solver path is the one
+already checked.
+
+Add one worked example under work_directory: two coarse solid parts,
+a few bolts tied, contact on the remaining flange nodes, two levels.
+The linear level should look like a SteadyState run. The higher level
+should show the shift and the second harmonic.
+
+
+Order of work
+-------------
+Phase 1, Check A, Check B.
+Phase 2, Check C.
+Phase 3, Check D.
+Phase 4, Check E.
+Phase 5, Check F.
+Phase 6, Check G.
+Phase 7.
+
+Phases 1 and 2 are linear algebra on matrices the code already builds.
+Phase 5 is the first piece with no ancestor in the program. Do not
+write it before Check E, because Newmark is the reference for it.

@@ -1,0 +1,144 @@
+Summary of the joint-vibration discussion
+==========================================
+
+Purpose
+-------
+Mechanical structures that are bolted together are tested on vibration
+shakers. A linear modal model of the same hardware almost never reproduces
+the measured vibration. The reason is the joint. A lid is clamped near the
+bolts, and the span between the bolts can flex away from the mating face.
+It cannot flex into that face. The stiffness therefore depends on amplitude.
+Linear modal dynamics uses one stiffness matrix, so it cannot represent that.
+
+The goal discussed here is a solver, inside solFEM_v4, that starts from
+meshed parts and produces level-dependent displacement, acceleration, and
+stress response curves that can be compared with a sine-sweep test.
+
+
+What already exists in the literature
+-------------------------------------
+The method is established in the jointed-structures and turbomachinery
+literature. It is not a modification of linear modal dynamics.
+
+The working procedure is:
+
+1. A static preload, so the contact pressure is right before any vibration.
+2. A Craig-Bampton reduction of each part. Boundary nodes on the flange,
+   at the bolts, and at the shaker are kept as real degrees of freedom.
+   The interior is replaced by constraint modes plus a set of
+   fixed-interface vibration modes.
+3. A unilateral contact law on the flange nodes (penalty or Signorini):
+   force when the gap closes, no force when it opens. Friction is a
+   separate effect and is not required to represent lift-off.
+4. A periodic solver for sine tests: multi-harmonic balance. For shock,
+   and for responses that never become periodic, the same reduced equations
+   are integrated in time with Newmark.
+
+Harmonic balance represents the cycle as a Fourier series. Contact is
+evaluated over one period in time and transformed back (alternating
+frequency-time). Newton solves for the Fourier coefficients. Repeating
+this over frequency, at several shaker levels, gives the family of curves
+a sine survey measures. The resonance moves, the peak stops growing in
+proportion to g, and the response contains harmonics that were not in the
+input.
+
+A free periodic motion of the same system has a frequency that depends on
+amplitude. That curve is the backbone, also called a nonlinear normal mode.
+It explains why the measured peak walks. The comparison with a dwell test
+is the forced response, not the backbone.
+
+This is not available as a solution step in PrePoMax or CalculiX. CalculiX
+steady-state dynamics is a linear combination of modes. Its HARMONIC=NO
+option expands a non-sinusoidal load; the response is still linear. Contact
+status is frozen in a frequency step. CalculiX can generate a Guyan
+superelement (retained nodes only, no fixed-interface modes), and from
+version 2.22 can reuse it through *MATRIX ASSEMBLE in a static, frequency,
+or dynamic step, with a limit of 256 nodes, translational degrees of freedom
+only, and no stress inside the superelement. A CalculiX contact pair needs
+element faces, which a superelement does not have. Nonlinear dynamic with
+contact does exist on the full mesh, and a transfer function then has to be
+built by hand from time histories. Abaqus can build real Craig-Bampton
+superelements and put contact on their retained surfaces inside a nonlinear
+transient. It still has no harmonic-balance frequency response for that
+contact.
+
+Two things that do not close the gap: an Iwan or Segalman joint model,
+which is built for friction while the surfaces stay closed, and retuning
+modulus and damping until one linear FRF matches one test.
+
+
+Concepts, from the solvers already in use
+-----------------------------------------
+Implicit nonlinear dynamics in Abaqus/Standard, Nastran, and CalculiX is
+the Newmark family (CalculiX adds the Hilber-Hughes-Taylor alpha). At each
+time step, acceleration and velocity are written as functions of the unknown
+displacement, and Newton-Raphson solves the same kind of residual as a
+nonlinear static step, with mass and damping added to the tangent.
+Runge-Kutta is not the integrator those codes use. Explicit dynamics uses
+central difference.
+
+Under a sustained sine, that time march eventually repeats. A shaker dwell
+measures that cycle. Harmonic balance computes the cycle directly and skips
+the startup transient.
+
+Craig-Bampton is the Nastran superelement reduction. The part you pick
+nodes for is the boundary. Nastran also keeps modal coordinates that are
+not grids: the vibration modes of the part with the boundary clamped.
+Guyan reduction is the boundary nodes alone. It matches static stiffness
+and is a poor vibration model. The old workflow was linear because the
+interface grids were tied, so relative motion was identically zero.
+
+The method here keeps both sides of the flange as independent degrees of
+freedom and connects them with contact elements instead of a tie. Bolt
+nodes are shared. The superelement matrices stay linear. All of the
+nonlinearity sits in the contact elements. Metal inside each part is
+assumed elastic.
+
+Once the flange opens, output divided by input depends on the input level.
+The plotted result is one curve per g-level, not a single linear transfer
+function. Acceleration of harmonic k is -(k*omega)^2 times the displacement
+of that harmonic. Interior stress is recovered by rebuilding the full
+displacement from the boundary motion and the modal coordinates, then
+calling the existing element stress routine. Stress in the metal follows
+the displacement harmonics. The contact force on the flange is reported
+from the gap samples, because that force is not linear.
+
+
+What solFEM_v4 already has
+--------------------------
+- STEP import, meshing, and the viewer.
+- Sparse stiffness assembly and a lumped diagonal mass matrix.
+- Eigenmodes (scipy eigsh), modal dynamics with base acceleration, and a
+  linear steady-state FRF.
+- TouchLock, which pairs nearby nodes. It enforces the tie with Lagrange
+  multipliers on the stiffness. That is a poor fit once mass is in the
+  equations; bolt pairs in the reduced model should be shared degrees of
+  freedom.
+- Element stress from a nodal displacement field.
+- In solFEM_v3, a penalty contact residual used by a nonlinear static
+  Newton loop. It is not wired into v4. v4's nonlinear-static menu entry
+  is still a stub.
+
+The lumped mass can be projected through the Craig-Bampton shapes. A
+consistent mass matrix is not required for a first version.
+
+
+Solver work that does not exist yet
+------------------------------------
+1. Split each part into boundary and interior degrees of freedom.
+2. Constraint modes from one factorization of the interior stiffness, and
+   fixed-interface modes from eigsh on that interior.
+3. Reduced stiffness and mass, plus the recovery matrix.
+4. A residual model of several superelements, with shared bolt degrees of
+   freedom and node-to-node unilateral contact on the rest of the flange.
+5. A static preload Newton loop on that residual model.
+6. Newmark plus Newton on the same residual model, as the check against
+   harmonic balance and as the route to shock.
+7. Harmonic balance with alternating frequency-time, swept in frequency
+   at fixed base acceleration, repeated per g-level.
+8. Displacement and acceleration curves from the Fourier coefficients, and
+   stress by recovery onto the original mesh.
+
+Friction, arc-length continuation, and random-vibration postprocessing
+were left for later. Node-to-node contact is enough when the flange meshes
+match. A plain frequency sweep is enough until a peak leans over.

@@ -1,0 +1,41 @@
+
+
+Joint Harmonic solver Best-practice rules (bolts, preload, contact)
+
+Bolts: 
+at least 3 non-collinear nodes per bolted interface (4 on a rectangular pattern is better). 
+One node = a hinge; two nodes = a hinge line. The open-gap 0 Hz warning is telling you the 
+interface can still rock.
+
+Bolt nodes as retained boundary: every bolt and contact node must be an external node of its 
+superelement. Keep the rest of the surface out of the boundary when you can — boundary size 
+drives cost.
+
+Preload: put in a realistic clamp force (or force per bolt). It is applied as contact 
+interference, so the static preload step should close most flange pairs. Aim for contact 
+that stays closed over most of the cycle at your test level; zero preload is the hard 
+rattling case.
+
+Contact nodes: favour a cloud across the flange face, not only edges. Edges matter for 
+peeling, but a face distribution carries the preload and the pressure. Match node density 
+on both sides within the pairing tolerance.
+
+Normals: leave them to the solver now (free-face based). Avoid putting contact on sharp 
+corners if you can place pairs slightly inboard on the face.
+
+Penalty: stiff enough that closed-joint frequencies are not soft artifacts, soft enough 
+that Newton still converges. If closed-assembly frequencies barely move when you double 
+the penalty, you are in a good range.
+
+Damping: start with a ζ that matches a peak away from strong contact nonlinearity; expect 
+to need joint friction later for the sharpest peaks.
+
+Harmonics: with solid preload, H = 3–5 is often enough. With light preload or open 
+rattling, use H = 7+.
+
+Superelement modes: keep fixed-interface modes well above your sweep (several times the top 
+frequency) so the reduction is not the limiter.
+
+Check the log: open vs closed assembly frequencies bracket the nonlinear resonance; 0 Hz 
+open modes mean add bolt nodes; Newmark check at the first frequency should stay small 
+(a few percent) when the orbit is periodic.

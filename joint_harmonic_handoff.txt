@@ -1,0 +1,122 @@
+Joint Harmonic handoff (solFEM_v4)
+====================================
+Continue from here on another machine. Older notes in
+joint_vibration_summary.txt / joint_vibration_plan.txt describe the
+original plan; this file is the current state after the convergence work.
+
+
+Purpose
+-------
+Craig-Bampton superelements + bolt ties + node-to-node penalty contact
++ harmonic balance under base acceleration (shaker sine sweep). Goal:
+match lab accelerometer FRFs, later recover interior stress/strain FRFs
+for random/fatigue. Friction and stress recovery are not implemented yet.
+
+
+Standing decisions (do not reverse unless asked)
+------------------------------------------------
+- One mesh, disconnected parts. Bolts: union-find condensation z = L y
+  (shared DOF). TouchLock Lagrange rows are not used.
+- Contact: node-to-node, frictionless penalty. Normal out of slave toward
+  master. gap = gap0 + (u_m - u_s)·n. Closed: Fc_s = -kn·gap·n,
+  Fc_m = -Fc_s, tangent +kn n nᵀ. Sign was unit-tested; do not flip.
+- Node-to-surface was tried and fully reverted; do not reintroduce.
+- Mass: lumped (diagonal). Interior zero-mass DOFs get floor
+  1e-14 × mean positive mass.
+- BASE = fixture acceleration; LEVELS scales it. Base nodes fixed;
+  F = -m·a on free DOFs. Preload = interference in contact pairs
+  (gap0 -= share/kn), not a force on tied bolt nodes.
+- Animation scale: largest |u| → ~15% of part × (scale_factor/20).
+  NO mean subtraction (user restored this).
+- Out of scope unless asked: friction, arc-length, random/shock,
+  consistent mass, ModalDynamic/SteadyState changes, NTS contact.
+
+
+What was wrong with convergence
+-------------------------------
+1. Damping was only on fixed-interface modes (often >8 kHz), so in-band
+   bolted modes had ζ ~ 1e-6…1e-4 instead of ~0.02.
+2. Zero preload + zero gap → rattling (pairs closed ~3% of cycle). Newton
+   on the kinked penalty law is an erratic active-set search; Jacobian
+  was correct (FD ~1e-12).
+3. Failures cluster at the bilinear resonance (between open and closed
+   spectra) and at f_b/2, /3, /4, /5.
+
+
+What was fixed (current code)
+-----------------------------
+Files: Objects/harmoniceq.py, jointsolve.py, jointcontact.py, solutions.py
+
+- Modal damping on modes of the bolted assembly with GAPS OPEN:
+  C = Σ 2ζω (Mφ)(Mφ)ᵀ from eigh(K,M) in y-coordinates. Composite ζ by
+  strain energy across superelements. Do NOT damp on closed-joint modes
+  (that puts dashpots across contact and kills the open resonance).
+- Gap-coordinate HB: solve structure with joints closed exactly per
+  harmonic; Newton unknowns are gap Fourier coeffs. Same results as
+  full-size Newton, much faster.
+- Robustness per frequency: direct Newton → rounding homotopy on the
+  contact corner → restarts (rest / closed / open) → damping homotopy
+  (C×256 down to 1) → existing frequency midpoint bisection.
+- Force-relative convergence on gaps; line search never takes a blind
+  full step; n_samples default max(512, 16·(2H+1)).
+- Sweep: after 5 fails at a target, that frequency is LEFT OUT and the
+  sweep continues (was "stop"; user may want stop restored).
+- Contact normals: free-face normal at slave that best points toward
+  master (fixes tilted edge normals from body centroids).
+- Newmark check: start on HB orbit; gamma=0.6 (0.5 can blow up with
+  penalty + undamped hinge modes). Rel_err on harmonic 1 of boundary DOFs.
+- .res/.log print open and closed assembly frequencies; warn on 0 Hz
+  open modes (e.g. one bolt node → plate rocks about a hinge line).
+
+
+Validation snapshot (scratch runs; user .res files left alone)
+--------------------------------------------------------------
+trampoline H=3: 10/17 in ~85s → 17/17 in ~5.6s; Newmark rel_err ~1.7%.
+Variants hex20/tet10: usually 16/17 (one left out near ~532 Hz).
+springboard_2D_nonlinear: 30/30. square_box: 17/17.
+springboard_3D_nonlinear: 24/24 but Newmark check ~0.96 (3 zero-Hz open
+modes; time march does not settle — check inconclusive).
+H=3 is coarse for impacts; H=7 tracks time integration much better.
+test: work_directory/test_joint_harmonic.py ("all joint checks passed").
+
+
+Python / run notes
+------------------
+- Units: mm, N, tonne; 1 g = 9810 mm/s².
+- Keywords: SOLUTION/ZETA/SUPERELEMENT/MODES/HARMONICS/BOLT/CONTACT/
+  BASE/LEVELS/FREQUENCY (see sol-file_template).
+- Examples: work_directory/trampoline*.sol, square_box.sol,
+  springboard_*_nonlinear.sol.
+- Restart the GUI after changing guiFEM/viewFEM/modelFEM/selector or
+  when solving from the GUI after solver module edits.
+- Prefer affirmative explanations; user knows modal dynamics, Newton
+  statics, Nastran-style superelements.
+- Do not push to GitHub unless explicitly asked. Password was once
+  pasted in chat — never store or reuse it; use gh login only.
+
+
+Best-practice reminders (models)
+--------------------------------
+- ≥3 non-collinear bolt nodes per interface (4 better). One node = hinge.
+- Use realistic preload so flanges stay mostly closed under the test level.
+- Contact cloud across the flange face, not only edges; both sides paired.
+- Keep CB modes well above the sweep; boundary = bolts/contacts/results/base.
+- Light preload → use more harmonics (H≈7+).
+
+
+Suggested next work (user priorities)
+-------------------------------------
+1. Peak hunt: after coarse sweep, refine on transmissibility maxima and
+   add 2–3 points each side (nonlinear analogue of eigenfrequency
+   densification). Arc-length only if fold jumps appear.
+2. Friction / joint dissipation (needed to match sharp lab peaks).
+3. Interior displacement → stress/strain FRF recovery for fatigue/PSD.
+4. Optional: restore sweep-stop-on-5-fails if user wants the old rule.
+
+
+Known limitations
+-----------------
+- Multiple solution branches near resonance → jagged FRF possible.
+- Period-2 / non-periodic response in rattling band: HB period-1 may be
+  unstable; lab lock-in still compares to harmonic 1.
+- Zero-preload examples remain the hardest case.
