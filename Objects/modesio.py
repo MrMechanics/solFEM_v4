@@ -47,8 +47,6 @@ def computeBaseMotionTransforms(solution):
 	Build T1, T2, m_w2 from partitioned K/M for base-acceleration ModalDynamic.
 	Uses free-base partitions already on the Eigenmodes (or ModalDynamic) solution.
 	'''
-	L = solution.mesh.nDOFs + len(solution.MPCs)
-	M = L - len(solution.fixedDOFs)
 	N = len(solution.fixedDOFs)
 
 	if N == 0:
@@ -65,7 +63,9 @@ def computeBaseMotionTransforms(solution):
 		solution.m_w2 = None
 		return
 
-	solution.T1 = -sp.linalg.inv(solution.K_11).dot(solution.K_12)
+	M = solution.K_11.shape[0]
+	from pardisolu import solve_multi_rhs
+	solution.T1 = solve_multi_rhs(solution.K_11, -solution.K_12)
 	T2 = sp.diags(np.ones(M), 0).tocsc()
 	solution.T2 = T2
 
@@ -99,7 +99,8 @@ def _sparse_or_none(mat):
 
 def buildModPackage(solution, source_sol_name):
 	'''Assemble the dict written to a *.mod pickle.'''
-	computeBaseMotionTransforms(solution)
+	if getattr(solution, 'needBaseMotion', True) and getattr(solution, 'T1', None) is None:
+		computeBaseMotionTransforms(solution)
 	n_modes = len(solution.eigenvalues)
 	pkg = {
 		'version': MOD_VERSION,
@@ -218,8 +219,11 @@ def applyModPackage(solution, pkg, n_modes=None):
 		if attr in pkg and pkg[attr] is not None:
 			setattr(solution, attr, pkg[attr])
 
-	# If transforms were not stored (older path) but partitions exist, rebuild
-	if getattr(solution, 'm_w2', None) is None and len(solution.fixedDOFs) > 0:
+	# Rebuild only for enforced support motion. A Gravity load uses Phi^T F
+	# and must not pay for one static solution per fixed DOF.
+	if (getattr(solution, 'hasBaseMotion', False)
+			and getattr(solution, 'm_w2', None) is None
+			and len(solution.fixedDOFs) > 0):
 		computeBaseMotionTransforms(solution)
 
 	solution.modesFromModFile = True

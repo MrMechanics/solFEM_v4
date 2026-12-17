@@ -263,6 +263,88 @@ and generates results as requested.
         self.mesh = mesh
 
 
+    def _build_free_fixed_index(self, n_total):
+        '''Free unknowns first, then fixed DOFs. Tied slave DOFs are omitted.'''
+        eliminated = set(getattr(self, 'dependentDOFs', {}) or {})
+        self.index11 = []
+        for DOF in range(n_total):
+            if DOF not in self.fixedDOFs and DOF not in eliminated:
+                self.index11.append(DOF)
+        self.n_free = len(self.index11)
+        for DOF in sorted(self.fixedDOFs.keys()):
+            self.index11.append(DOF)
+
+
+    def _apply_touchlock_elimination(self):
+        '''
+        Fold each tied slave degree of freedom into its master, the way
+        CalculiX eliminates a dependent DOF. A tie to a fixed DOF becomes
+        a fixed value instead.
+        '''
+        ties = dict(getattr(self, 'dependentDOFs', {}) or {})
+        self.K_tied = None
+        self.M_tied = None
+        if not ties:
+            self.dependentDOFs = {}
+            return
+        kept = {}
+        for slave, master in ties.items():
+            slave_fixed = slave in self.fixedDOFs
+            master_fixed = master in self.fixedDOFs
+            if slave_fixed and master_fixed:
+                continue
+            if master_fixed:
+                self.fixedDOFs[slave] = self.fixedDOFs[master]
+                continue
+            if slave_fixed:
+                self.fixedDOFs[master] = self.fixedDOFs[slave]
+                continue
+            kept[slave] = master
+        self.dependentDOFs = kept
+        if not kept:
+            return
+        n = self.mesh.K.shape[0]
+        slaves = set(kept)
+        rows = []
+        cols = []
+        data = []
+        slaves_of = {}
+        for slave, master in kept.items():
+            slaves_of.setdefault(master, []).append(slave)
+        for dof in range(n):
+            if dof in slaves:
+                continue
+            rows.append(dof)
+            cols.append(dof)
+            data.append(1.0)
+            for slave in slaves_of.get(dof, []):
+                rows.append(slave)
+                cols.append(dof)
+                data.append(1.0)
+        T = sp.coo_matrix((data, (rows, cols)), shape=(n, n)).tocsc()
+        self.K_tied = (T.T.dot(self.mesh.K).dot(T)).tocsc()
+        self.K_tied = (0.5 * (self.K_tied + self.K_tied.T)).tocsc()
+        self.M_tied = np.asarray(self.mesh.M, dtype=float).copy()
+        for slave, master in kept.items():
+            self.M_tied[master] += self.M_tied[slave]
+            self.M_tied[slave] = 0.0
+
+
+    def _scatter_reduced_displacement(self, u_free, u_fixed):
+        '''Put the reduced solution back on every mesh DOF. Tied slaves copy the master.'''
+        u = np.zeros(self.mesh.nDOFs)
+        free = [dof for dof in self.index11[:self.n_free] if dof < self.mesh.nDOFs]
+        u[free] = np.asarray(u_free, dtype=float).reshape(-1)[:len(free)]
+        fixed_ids = [dof for dof in self.index11[self.n_free:] if dof < self.mesh.nDOFs]
+        u_fixed = np.asarray(u_fixed, dtype=float).reshape(-1)
+        for i, dof in enumerate(fixed_ids):
+            u[dof] = u_fixed[i]
+        for slave, master in getattr(self, 'dependentDOFs', {}).items():
+            if slave < self.mesh.nDOFs and master < self.mesh.nDOFs:
+                u[slave] = u[master]
+        return u
+
+
     def applyBoundaryConditions(self):
         '''
     Applies boundary conditions specified in the input
@@ -294,64 +376,61 @@ and generates results as requested.
             self.boundaries[bound].setDegreeOfFreedomBoundary(self.mesh)
             for DOF in self.boundaries[bound].fixed:
                 self.fixedDOFs[DOF] = self.boundaries[bound].fixed[DOF]
+        self._apply_touchlock_elimination()
+
+        # JointHarmonic deletes the fixed DOFs and applies F = -m*a on the
+        # free ones. It never forms the base-motion coupling K_12, which is
+        # one column per fixed DOF and is only used by ModalDynamic.
+        if self.type == 'JointHarmonic':
+            return
 
         if hasattr(self,'K_mpc'):
-            self.index11 = []
-            for DOF in range(self.mesh.nDOFs+len(self.MPCs)):
-                if DOF not in self.fixedDOFs:
-                    self.index11.append(DOF)
-            for DOF in sorted(self.fixedDOFs.keys()):
-                self.index11.append(DOF)
-
-            self.K_11 = self.K_mpc[self.index11[:(self.mesh.nDOFs+len(self.MPCs)-len(self.fixedDOFs))],:] \
-                                    [:,self.index11[:(self.mesh.nDOFs+len(self.MPCs)-len(self.fixedDOFs))]]
-            self.K_12 = self.K_mpc[self.index11,:][:,self.index11][range(0,self.mesh.nDOFs+len(self.MPCs)-len(self.fixedDOFs)),:] \
-                                    [:,range(self.mesh.nDOFs+len(self.MPCs)-len(self.fixedDOFs),self.mesh.nDOFs+len(self.MPCs))]
+            self._build_free_fixed_index(self.mesh.nDOFs+len(self.MPCs))
+            nf = self.n_free
+            self.K_11 = self.K_mpc[self.index11[:nf],:][:,self.index11[:nf]]
+            self.K_12 = self.K_mpc[self.index11,:][:,self.index11][range(0, nf),:] \
+                                    [:,range(nf, len(self.index11))]
             if self.type in ['Eigenmodes', 'ModalDynamic', 'SteadyState']:
                 if len(self.fixedDOFs) > 0:
-                    self.K_22 = self.K_mpc[self.index11,:][:,self.index11][range(self.mesh.nDOFs+len(self.MPCs)-len(self.fixedDOFs),self.mesh.nDOFs+len(self.MPCs)),:] \
-                                            [:,range(self.mesh.nDOFs+len(self.MPCs)-len(self.fixedDOFs),self.mesh.nDOFs+len(self.MPCs))]
+                    self.K_22 = self.K_mpc[self.index11,:][:,self.index11][range(nf, len(self.index11)),:] \
+                                            [:,range(nf, len(self.index11))]
         else:
-            self.index11 = []
-            for DOF in range(self.mesh.nDOFs):
-                if DOF not in self.fixedDOFs:
-                    self.index11.append(DOF)
-            for DOF in sorted(self.fixedDOFs.keys()):
-                self.index11.append(DOF)
-
-            self.K_11 = self.mesh.K[self.index11[:(self.mesh.nDOFs-len(self.fixedDOFs))],:] \
-                                    [:,self.index11[:(self.mesh.nDOFs-len(self.fixedDOFs))]]
-            self.K_12 = self.mesh.K[self.index11,:][:,self.index11][range(0,self.mesh.nDOFs-len(self.fixedDOFs)),:] \
-                                    [:,range(self.mesh.nDOFs-len(self.fixedDOFs),self.mesh.nDOFs)]
+            self._build_free_fixed_index(self.mesh.nDOFs)
+            nf = self.n_free
+            K_src = self.K_tied if getattr(self, 'K_tied', None) is not None else self.mesh.K
+            self.K_11 = K_src[self.index11[:nf],:][:,self.index11[:nf]]
+            self.K_12 = K_src[self.index11,:][:,self.index11][range(0, nf),:] \
+                                    [:,range(nf, len(self.index11))]
             if self.type in ['Eigenmodes', 'ModalDynamic', 'SteadyState']:
                 if len(self.fixedDOFs) > 0:
-                    self.K_22 = self.mesh.K[self.index11,:][:,self.index11][range(self.mesh.nDOFs-len(self.fixedDOFs),self.mesh.nDOFs),:] \
-                                            [:,range(self.mesh.nDOFs-len(self.fixedDOFs),self.mesh.nDOFs)]
+                    self.K_22 = K_src[self.index11,:][:,self.index11][range(nf, len(self.index11)),:] \
+                                            [:,range(nf, len(self.index11))]
 
         if self.mesh.needMassMatrix == True:
+            nf = self.n_free
             if hasattr(self,'K_mpc'):
                 M = self.mesh.M
                 M = np.append(M,np.zeros(len(self.MPCs)))
                 M = sp.diags(M,0)
                 M = M.tocsc()
-                self.M_11 = M[self.index11[:(self.mesh.nDOFs+len(self.MPCs)-len(self.fixedDOFs))],:] \
-                                [:,self.index11[:(self.mesh.nDOFs+len(self.MPCs)-len(self.fixedDOFs))]]
+                self.M_11 = M[self.index11[:nf],:][:,self.index11[:nf]]
                 if self.type in ['Eigenmodes', 'ModalDynamic', 'SteadyState']:
                     if len(self.fixedDOFs) > 0:
-                        self.M_12 = M[self.index11,:][:,self.index11][range(0,self.mesh.nDOFs+len(self.MPCs)-len(self.fixedDOFs)),:] \
-                                            [:,range(self.mesh.nDOFs+len(self.MPCs)-len(self.fixedDOFs),self.mesh.nDOFs+len(self.MPCs))]
-                        self.M_22 = M[self.index11,:][:,self.index11][range(self.mesh.nDOFs+len(self.MPCs)-len(self.fixedDOFs),self.mesh.nDOFs+len(self.MPCs)),:] \
-                                            [:,range(self.mesh.nDOFs+len(self.MPCs)-len(self.fixedDOFs),self.mesh.nDOFs+len(self.MPCs))]
+                        self.M_12 = M[self.index11,:][:,self.index11][range(0, nf),:] \
+                                            [:,range(nf, len(self.index11))]
+                        self.M_22 = M[self.index11,:][:,self.index11][range(nf, len(self.index11)),:] \
+                                            [:,range(nf, len(self.index11))]
             else:
-                M = sp.diags(self.mesh.M,0)
+                mass_diag = self.M_tied if getattr(self, 'M_tied', None) is not None else self.mesh.M
+                M = sp.diags(mass_diag,0)
                 M = M.tocsc()
-                self.M_11 = M[self.index11[:(self.mesh.nDOFs-len(self.fixedDOFs))],:][:,self.index11[:(self.mesh.nDOFs-len(self.fixedDOFs))]]
+                self.M_11 = M[self.index11[:nf],:][:,self.index11[:nf]]
                 if self.type in ['Eigenmodes', 'ModalDynamic', 'SteadyState']:
                     if len(self.fixedDOFs) > 0:
-                        self.M_12 = M[self.index11,:][:,self.index11][range(0,self.mesh.nDOFs-len(self.fixedDOFs)),:] \
-                                            [:,range(self.mesh.nDOFs-len(self.fixedDOFs),self.mesh.nDOFs)]
-                        self.M_22 = M[self.index11,:][:,self.index11][range(self.mesh.nDOFs-len(self.fixedDOFs),self.mesh.nDOFs),:] \
-                                            [:,range(self.mesh.nDOFs-len(self.fixedDOFs),self.mesh.nDOFs)]
+                        self.M_12 = M[self.index11,:][:,self.index11][range(0, nf),:] \
+                                            [:,range(nf, len(self.index11))]
+                        self.M_22 = M[self.index11,:][:,self.index11][range(nf, len(self.index11)),:] \
+                                            [:,range(nf, len(self.index11))]
 
 
     def applyConstraints(self):
@@ -368,13 +447,26 @@ and generates results as requested.
                           multipliers.	
     '''
         self.MPCs = {}
+        self.dependentDOFs = {}
         MPC_count = 0
         for constr in self.constraints:
             self.constraints[constr].setupNodePairs(self.mesh)
             self.constraints[constr].lagrangeMultipliers(self.mesh)
-            for MPC in self.constraints[constr].lagrange:
-                self.MPCs[MPC_count] = self.constraints[constr].lagrange[MPC]
-                MPC_count += 1
+            if getattr(self.constraints[constr], 'type', '') == 'TouchLock':
+                # CalculiX *TIE for matching nodes: u_slave = u_master, and the
+                # slave degree of freedom is removed. No Lagrange row is added,
+                # so the stiffness stays symmetric.
+                for pair in self.constraints[constr].lagrange.values():
+                    slave, master = int(pair[0]), int(pair[1])
+                    if slave != master:
+                        self.dependentDOFs[slave] = master
+            else:
+                for MPC in self.constraints[constr].lagrange:
+                    self.MPCs[MPC_count] = self.constraints[constr].lagrange[MPC]
+                    MPC_count += 1
+        if self.dependentDOFs:
+            print('\tTouchLock elimination: %d tied degrees of freedom removed (symmetric stiffness).' %
+                  len(self.dependentDOFs))
 
         if len(self.MPCs) != 0:
             row = []
@@ -480,30 +572,42 @@ the force vector F.
             u_2.append(self.fixedDOFs[DOF])
         u_2 = np.array(u_2)
 
-        F_1 = []
-        for DOF in range(self.mesh.nDOFs+len(self.MPCs)):
-            if DOF not in self.fixedDOFs:
-                F_1.append(self.F[DOF][0])
-        F_1 = np.array(F_1)
-
-        if hasattr(self,'K_mpc'):
-#			u_1 = mkl.sparse_qr_solve_mkl(self.K_11,F_1-mkl.dot_product_mkl(self.K_12,u_2))
-            u_1 = sp.linalg.spsolve(self.K_11,F_1-self.K_12.dot(u_2))
+        deps = getattr(self, 'dependentDOFs', None) or {}
+        if deps:
+            Fwork = np.asarray(self.F, dtype=float).reshape(-1).copy()
+            for slave, master in deps.items():
+                if master < len(Fwork):
+                    Fwork[master] += Fwork[slave]
+            free = self.index11[:self.n_free]
+            F_1 = Fwork[free]
+            u_fixed_ids = self.index11[self.n_free:]
+            u_2 = np.array([self.fixedDOFs[dof] for dof in u_fixed_ids]) if u_fixed_ids else np.zeros(0)
+            rhs = F_1 - self.K_12.dot(u_2) if u_2.size else F_1
+            u_1 = sp.linalg.spsolve(self.K_11, rhs)
+            self.u = self._scatter_reduced_displacement(u_1, u_2)
         else:
-#			u_1 = mkl.sparse_qr_solve_mkl(self.K_11,F_1-mkl.dot_product_mkl(self.K_12,u_2))
-            u_1 = sp.linalg.spsolve(self.K_11,F_1-self.K_12.dot(u_2))
+            F_1 = []
+            for DOF in range(self.mesh.nDOFs+len(self.MPCs)):
+                if DOF not in self.fixedDOFs:
+                    F_1.append(self.F[DOF][0])
+            F_1 = np.array(F_1)
 
-        self.u = []
-        count_1 = 0
-        count_2 = 0
-        for DOF in range(self.mesh.nDOFs):
-            if DOF in self.fixedDOFs:
-                self.u.append(u_2[count_2])
-                count_2 += 1
+            if hasattr(self,'K_mpc'):
+                u_1 = sp.linalg.spsolve(self.K_11,F_1-self.K_12.dot(u_2))
             else:
-                self.u.append(u_1[count_1])
-                count_1 += 1
-        self.u = np.array(self.u)
+                u_1 = sp.linalg.spsolve(self.K_11,F_1-self.K_12.dot(u_2))
+
+            self.u = []
+            count_1 = 0
+            count_2 = 0
+            for DOF in range(self.mesh.nDOFs):
+                if DOF in self.fixedDOFs:
+                    self.u.append(u_2[count_2])
+                    count_2 += 1
+                else:
+                    self.u.append(u_1[count_1])
+                    count_1 += 1
+            self.u = np.array(self.u)
 
         for node in self.mesh.nodes:
             if self.name not in self.mesh.nodes[node].solutions:
@@ -1070,8 +1174,11 @@ modified mass matrix, M_11.
                               eigenfrequencies.
     '''
         try:
-            self.eigenvalues, self.eigenvectors = sp.linalg.eigsh(self.K_11,self.results['modeshapes'],self.M_11,
-                                sigma=0,which='LM',tol=1.0e-5,maxiter=10000)
+            from pardisolu import solve_generalized_eigenpairs
+            self.eigenvalues, self.eigenvectors, backend = solve_generalized_eigenpairs(
+                self.K_11, self.M_11, self.results['modeshapes'],
+                indefinite=bool(getattr(self, 'MPCs', None)))
+            print('\tEigen solver: %s' % backend)
         except sp.linalg.ArpackNoConvergence as ee:
             eigs = ee.eigenvalues
             svecs = ee.eigenvectors
@@ -1086,14 +1193,34 @@ modified mass matrix, M_11.
                 self.eigenfrequencies.append(sqrt(self.eigenvalues[i])/(2.0*3.14159))
 
         self.X = self.eigenvectors.copy()
-        for DOF in range(self.mesh.nDOFs):
-            if DOF not in self.fixedDOFs:
-                pass
-            else:
-                self.eigenvectors = np.insert(self.eigenvectors,DOF,0.,axis=0)
+        deps = getattr(self, 'dependentDOFs', None) or {}
+        if deps:
+            nmodes = self.X.shape[1]
+            full = np.zeros((self.mesh.nDOFs, nmodes))
+            free = [dof for dof in self.index11[:self.n_free] if dof < self.mesh.nDOFs]
+            full[free, :] = self.X
+            for slave, master in deps.items():
+                if slave < self.mesh.nDOFs and master < self.mesh.nDOFs:
+                    full[slave, :] = full[master, :]
+            self.eigenvectors = full
+        else:
+            for DOF in range(self.mesh.nDOFs):
+                if DOF not in self.fixedDOFs:
+                    pass
+                else:
+                    self.eigenvectors = np.insert(self.eigenvectors,DOF,0.,axis=0)
 
-        # Base-motion participation terms for *.mod / ModalDynamic reuse
-        computeBaseMotionTransforms(self)
+        # One static solution per fixed DOF. Only an Acceleration load
+        # (enforced support motion) needs it. A Gravity load does not.
+        if getattr(self, 'needBaseMotion', True):
+            print('\tBase-motion transforms: %d fixed DOFs...' % len(self.fixedDOFs))
+            computeBaseMotionTransforms(self)
+        else:
+            self.T1 = None
+            self.T2 = None
+            self.m_w2 = None
+            print('\tSkipping base-motion transforms (%d fixed DOFs).' % len(self.fixedDOFs))
+            print('\tNo Acceleration load uses them. A Gravity load on the fixed base does not need this step.')
 
 
     def writeModFile(self, basename):
@@ -1237,8 +1364,12 @@ modified mass matrix, M_11.
                     pass
         # nDOFs already includes MPC lagrange DOFs. index11 lists free DOFs
         # first, then fixed; keep only the free partition to match M_11 / X.
+        for slave, master in getattr(self, 'dependentDOFs', {}).items():
+            if slave < len(excitation_vectors) and master < len(excitation_vectors):
+                excitation_vectors[master] += excitation_vectors[slave]
         excitation_vectors = excitation_vectors[self.index11]
-        excitation_vectors = excitation_vectors[:nDOFs-len(self.fixedDOFs)]
+        n_free = getattr(self, 'n_free', nDOFs-len(self.fixedDOFs))
+        excitation_vectors = excitation_vectors[:n_free]
         
         # Calculate the modal effective masses
         self.modalMass = {}
@@ -2387,5 +2518,222 @@ harmonic base Acceleration via m_w2 from the modes package.
                     val = series[n] if n < len(series) else 0.0
                     fobj.write(',' + str(val))
                 fobj.write('\n')
+
+
+def _fmt_nodes(nodes):
+    if not nodes:
+        return '(none)'
+    text = ', '.join(str(n) for n in nodes)
+    if len(text) > 240:
+        return text[:240] + ', ...'
+    return text
+
+
+def _write_sweep_table(fobj, sol):
+    '''Harmonic-1 response at the requested nodes, last shaker level.'''
+    freqs = getattr(sol, 'f', None)
+    if freqs is None or len(freqs) == 0:
+        return
+    disp = getattr(sol, 'displacement', {}) or {}
+    acc = getattr(sol, 'acceleration', {}) or {}
+    nodes = [n for n in disp if n != 0]
+    if not nodes:
+        return
+    base_acc = acc.get(0) or {}
+    base_mag = None
+    base_name = None
+    for name, parts in base_acc.items():
+        mag = parts.get('MAGN') if isinstance(parts, dict) else None
+        if mag is not None and len(mag):
+            base_mag = float(mag[0])
+            base_name = name
+            break
+    fobj.write('\n\t\tSine sweep, harmonic 1, last level\n')
+    fobj.write('\t\t|u| is motion relative to the fixture. |a| is absolute acceleration,\n')
+    fobj.write('\t\tthe signal a tip accelerometer would measure. Transmissibility is |a|/|a_base|.\n')
+    if base_mag is not None:
+        fobj.write('\t\tBase acceleration %s = %.6g (constant).\n' % (base_name, base_mag))
+    for node in sorted(nodes):
+        fobj.write('\t\tNode %s\n' % node)
+        fobj.write('\t\t  freq_Hz      |u_rel|      |a_abs|   phase_a_deg  transmissibility\n')
+        dofs = sorted(set(list(disp.get(node, {}).keys()) + list(acc.get(node, {}).keys())))
+        if base_name in dofs:
+            dofs = [base_name]
+        for dof in dofs:
+            u_parts = disp.get(node, {}).get(dof) or {}
+            a_parts = acc.get(node, {}).get(dof) or {}
+            u_mag = u_parts.get('MAGN')
+            a_mag = a_parts.get('MAGN')
+            a_ph = a_parts.get('PHASE')
+            if a_mag is None and u_mag is None:
+                continue
+            fobj.write('\t\t  component %s\n' % dof)
+            n = len(freqs)
+            for i in range(n):
+                um = float(u_mag[i]) if u_mag is not None and i < len(u_mag) else 0.0
+                am = float(a_mag[i]) if a_mag is not None and i < len(a_mag) else 0.0
+                ph = float(a_ph[i]) if a_ph is not None and i < len(a_ph) else 0.0
+                tr = am / base_mag if base_mag else 0.0
+                fobj.write('\t\t  %10.4f  %12.5e  %12.5e  %8.2f  %12.5e\n' % (
+                    float(freqs[i]), um, am, ph, tr))
+
+
+class JointHarmonic(Static):
+    '''
+    Craig-Bampton model of a bolted assembly with unilateral contact,
+    solved by harmonic balance under base acceleration.
+    '''
+    def __init__(self, name, mesh):
+        super(JointHarmonic, self).__init__(name, mesh)
+        self.type = 'JointHarmonic'
+        self.joint_spec = {}
+        self.hasBaseMotion = True
+        self.frequency_sweep = None
+
+
+    def run(self):
+        from jointsolve import solve_joint
+        solve_joint(self)
+
+
+    def writeResults(self, filename):
+        try:
+            fobj = open(filename + '.res', 'a')
+        except OSError:
+            print('WARNING: problem writing to solution file...')
+            return
+        fobj.write('\n\t\tJointHarmonic: %s\n' % self.name)
+        chk = getattr(self, 'newmark_check', None)
+        if chk:
+            fobj.write('\t\tNewmark check at %.6g Hz, level %g, rel_err %.4e, hbm residual %.3e\n' % (
+                chk['frequency'], chk['level'], chk['relative_error'], chk['hbm_residual']))
+        if getattr(self, 'f', None) is not None and len(self.f):
+            fobj.write('\t\tFrequencies: %d from %.6g to %.6g Hz\n' % (
+                len(self.f), float(self.f[0]), float(self.f[-1])))
+        note = getattr(self, 'joint_sweep_note', None)
+        if note:
+            fobj.write('\t\tWARNING: %s\n' % note)
+        open_hz = getattr(self, 'joint_open_frequencies', None)
+        if open_hz:
+            fobj.write('\t\tBolted assembly, gaps open: %s Hz\n' % ', '.join(
+                '%.1f' % f for f in open_hz[:6]))
+        closed_hz = getattr(self, 'joint_closed_frequencies', None)
+        if closed_hz:
+            fobj.write('\t\tBolted assembly, every contact pair closed: %s Hz\n' % ', '.join(
+                '%.1f' % f for f in closed_hz[:6]))
+        if open_hz:
+            fobj.write('\t\tThe damping ratio acts on the modes of the bolted assembly with the gaps open.\n')
+        levels = getattr(self, 'joint_levels', [])
+        fobj.write('\t\tLevels: %s\n' % levels)
+        fobj.write('\t\tViewer curve is the last level, harmonic 1.\n')
+        if getattr(self, 'peak_frequency', None) is not None:
+            fobj.write('\t\tDisplayed shape taken at %.6g Hz\n' % self.peak_frequency)
+        cycles = getattr(self, 'resonance_cycles', None) or []
+        if not cycles and getattr(self, 'resonance_cycle', None):
+            cycles = [self.resonance_cycle]
+        if cycles:
+            fobj.write('\t\tFrequency cycles: %s\n' % ', '.join(
+                '%.6g Hz' % cyc['frequency'] for cyc in cycles))
+        report = getattr(self, 'joint_report', None) or {}
+        for se in report.get('superelements') or []:
+            fobj.write('\n\t\tSuperelement %s   (elementset %s)\n' % (se['id'], se['elementset']))
+            fobj.write('\t\t  elements %d, nodes %d, free boundary DOFs %d, interior DOFs %d\n' % (
+                se['n_elements'], se['n_nodes'], se['n_free_boundary_dofs'], se['n_interior_dofs']))
+            if se.get('damping') is not None:
+                fobj.write('\t\t  damping ratio %g\n' % float(se['damping']))
+            fobj.write('\t\t  boundary nodeset %s, requested nodes: %s\n' % (
+                se['boundary_nodeset'], _fmt_nodes(se['requested_boundary'])))
+            fobj.write('\t\t  requested boundary nodes that are clamped: %s\n' % (
+                _fmt_nodes(se.get('fixed_boundary_requested'))))
+            fobj.write('\t\t  fixed base nodes added to this boundary and clamped: %s\n' % (
+                _fmt_nodes(se['fixed_boundary_added'])))
+            fobj.write('\t\t  free boundary nodes kept in the residual model: %s\n' % (
+                _fmt_nodes(se['free_boundary_nodes'])))
+            fobj.write('\t\t  fixed-interface modes (boundary clamped):\n')
+            if not se['modes']:
+                fobj.write('\t\t    (none)\n')
+            for mode in se['modes']:
+                fobj.write('\t\t    mode %3d   %12.4f Hz    peak node %s  %s\n' % (
+                    mode['index'], mode['hz'], mode['node'], mode['component']))
+        bolts = report.get('bolts') or []
+        contacts = report.get('contacts') or []
+        fobj.write('\n\t\tConstraints (bolt ties)\n')
+        if not bolts:
+            fobj.write('\t\t  (none)\n')
+        for i, bolt in enumerate(bolts):
+            fobj.write('\t\t  %d  node %s tied to node %s   shared %s   distance %.4g   preload %.6g\n' % (
+                i + 1, bolt['slave'], bolt['master'],
+                ' '.join(bolt['shared']) if bolt['shared'] else '(none)',
+                bolt['distance'], bolt['preload']))
+        fobj.write('\t\t  total bolt preload %.6g\n' % float(report.get('total_preload') or 0.0))
+        fobj.write('\t\t  The preload is not a force on the tied nodes: those two forces\n')
+        fobj.write('\t\t  would cancel. It is an initial interference in the contact pairs,\n')
+        fobj.write('\t\t  so the ties carry the bolt tension and the gaps carry the compression.\n')
+        fobj.write('\n\t\tContact elements (gap)\n')
+        if not contacts:
+            fobj.write('\t\t  (none)\n')
+        for i, pair in enumerate(contacts):
+            nrm = pair['normal']
+            fobj.write('\t\t  %d  slave %s  master %s  penalty %.6g  geometric gap %.4e  preload gap %.4e  preload force %.6g  normal %.3f %.3f %.3f\n' % (
+                i + 1, pair['slave'], pair['master'], pair['penalty'],
+                pair.get('geometric_gap0', pair['gap0']), pair['gap0'],
+                pair.get('preload_force', 0.0), nrm[0], nrm[1], nrm[2]))
+        _write_sweep_table(fobj, self)
+        fobj.write('\n')
+        fobj.close()
+
+
+    def exportToCSV(self, filename):
+        '''All levels and harmonics of the requested text nodes.'''
+        sweeps = getattr(self, 'joint_sweeps', None)
+        if not sweeps:
+            return
+        nodes = set()
+        if 'displacement' in self.results and isinstance(self.results['displacement'], dict):
+            ns = self.results['displacement'].get('text')
+            if ns in self.nodesets:
+                nodes.update(self.nodesets[ns])
+        if not nodes and getattr(self, 'displacement', None):
+            nodes.update(k for k in self.displacement if k != 0)
+        path = filename + '_' + self.name + '_joint.csv'
+        if os.path.exists(path):
+            print('\n\tOverwriting ' + path)
+        H = int(getattr(self, 'H', 1))
+        with open(path, 'w') as fobj:
+            fobj.write('level,freq_hz,harmonic,node,ux_cos,ux_sin,uy_cos,uy_sin,uz_cos,uz_sin,'
+                       'ax_cos,ax_sin,ay_cos,ay_sin,az_cos,az_sin\n')
+            from jointsolve import _y_to_global, _gdof
+            for sweep in sweeps:
+                level = sweep['level']
+                for pt in sweep['points']:
+                    w = 2.0 * np.pi * pt['f']
+                    fields = [('0', pt['c0'], np.zeros_like(pt['c0']))]
+                    for k in range(H):
+                        fields.append((str(k + 1), pt['cos'][k], pt['sin'][k]))
+                    globals_c = {}
+                    globals_s = {}
+                    for harm, yc, ys in fields:
+                        globals_c[harm] = _y_to_global(self, yc)
+                        globals_s[harm] = _y_to_global(self, ys)
+                    for node in sorted(nodes):
+                        for harm, _yc, _ys in fields:
+                            k_harm = int(harm)
+                            row = [str(level), str(pt['f']), harm, str(node)]
+                            comps_u = []
+                            comps_a = []
+                            for comp in range(3):
+                                gdof = _gdof(self.mesh, node, comp)
+                                if gdof is None:
+                                    uc = us = 0.0
+                                else:
+                                    uc = float(globals_c[harm][gdof])
+                                    us = float(globals_s[harm][gdof])
+                                comps_u.extend([uc, us])
+                                factor = -((k_harm * w) ** 2) if k_harm else 0.0
+                                comps_a.extend([factor * uc, factor * us])
+                            for val in comps_u + comps_a:
+                                row.append('%.8e' % val)
+                            fobj.write(','.join(row) + '\n')
+        print('\tWrote ' + path)
 
 

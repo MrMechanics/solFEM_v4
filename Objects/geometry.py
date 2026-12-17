@@ -305,3 +305,65 @@ class CoordSys3D:
 
 
 
+
+class Vertex(object):
+    '''A CAD corner. element_size is the local mesh size seeded on this point.'''
+    def __init__(self, number, point):
+        self.number = number
+        self.point = point if isinstance(point, Point3D) else Point3D(point[0], point[1], point[2])
+        self.element_size = None
+        self.lines = []
+
+
+class Line(object):
+    '''A CAD edge polyline. seeds are sample points that set the local element size.'''
+    def __init__(self, number):
+        self.number = number
+        self.type = 'spline'
+        self.points = []
+        self.seeds = []
+        self.length = 0.
+        self.element_size = None
+    def setPolyline(self, points):
+        self.points = []
+        for p in points:
+            if isinstance(p, Point3D):
+                self.points.append(p)
+            else:
+                self.points.append(Point3D(float(p[0]), float(p[1]), float(p[2])))
+        self.length = 0.
+        for i in range(len(self.points) - 1):
+            self.length += self.points[i].distance(self.points[i + 1])
+
+
+class Face(object):
+    '''A CAD face. g_mesh is a display tessellation, not the finite-element mesh.'''
+    def __init__(self, number, face_type='occ'):
+        self.number = number
+        self.type = face_type
+        self.lines = {}
+        self.edges = self.lines
+        self.points = []
+        self.seeds = []
+        self.element_size = None
+        self.g_mesh = {'nodes': {}, 'elements': {}}
+        self.centroid_np = None
+        self.centroid = None
+        self.gmsh_surface_tag = None
+    def updateCentroid(self):
+        nodes = self.g_mesh.get('nodes') or {}
+        if nodes:
+            pts = [nodes[k] for k in nodes]
+            self.points = pts
+            acc = [0., 0., 0.]
+            for p in pts:
+                acc[0] += p[0]
+                acc[1] += p[1]
+                acc[2] += p[2]
+            n = float(len(pts))
+            self.centroid_np = [acc[0] / n, acc[1] / n, acc[2] / n]
+            self.centroid = Point3D(self.centroid_np[0], self.centroid_np[1], self.centroid_np[2])
+
+
+
+

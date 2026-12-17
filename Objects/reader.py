@@ -10,6 +10,8 @@
 
 
 import os
+import sys
+from datetime import datetime
 from timeit import time
 from resultfields import (
     HISTORY_NODE_CAP, HISTORY_ELEMENT_CAP,
@@ -18,6 +20,47 @@ from resultfields import (
 
 
 
+
+
+class _Tee(object):
+    '''Send each write to the original stream and to the run log.'''
+    solver_log = True
+
+    def __init__(self, stream, handle):
+        self._stream = stream
+        self._handle = handle
+
+    def write(self, data):
+        self._stream.write(data)
+        try:
+            self._handle.write(data)
+            self._handle.flush()
+        except Exception:
+            pass
+
+    def flush(self):
+        self._stream.flush()
+        try:
+            self._handle.flush()
+        except Exception:
+            pass
+
+    def __getattr__(self, name):
+        return getattr(self._stream, name)
+
+
+def _attach_solver_log(name):
+    '''Open <name>.log in the working directory and copy the run printout there.'''
+    if getattr(sys.stdout, 'solver_log', False):
+        return
+    path = os.path.join(os.getcwd(), name + '.log')
+    if os.path.exists(path):
+        print('\n\tOverwriting log file ' + path + '\n')
+    handle = open(path, 'w', encoding='utf-8', errors='replace')
+    sys.stdout = _Tee(sys.stdout, handle)
+    sys.stderr = _Tee(sys.stderr, handle)
+    print('\n\tLog file: ' + path)
+    print('\tStarted: ' + datetime.now().strftime('%Y-%m-%d %H:%M:%S') + '\n')
 
 
 class InputData(object):
@@ -57,6 +100,7 @@ is accessible to the FEModel object.
         self.tables = {}
         self.solutions = {}
 
+        _attach_solver_log(self.name)
         read_file_start = time.time()
         print('\n\tReading input file:', self.name, '...', end=' ')
         self.input_error = self.readInput(inputfile)
@@ -500,10 +544,20 @@ is accessible to the FEModel object.
                                                'results': {},
                                                'eigensol': None,
                                                'initial': [],
-                                               'frequency': None }
+                                               'frequency': None,
+                                               'retain': None,
+                                               'nmodes': 10,
+                                               'harmonics': 5,
+                                               'zeta': None,
+                                               'se_zeta': {},
+                                               'bolts': [],
+                                               'contacts': [],
+                                               'base': None,
+                                               'levels': [1.0],
+                                               'superelements': [] }
                     current_solution = line[1]
                     self.meshes[current_solution] = 'all'
-                    if line[2] in ['Static', 'StaticPlastic', 'Eigenmodes', 'ModalDynamic', 'SteadyState']:
+                    if line[2] in ['Static', 'StaticPlastic', 'Eigenmodes', 'ModalDynamic', 'SteadyState', 'JointHarmonic']:
                         pass
                     else:
                         print('\n\tERROR: (line number '+str(line_number)+')')
@@ -531,9 +585,9 @@ is accessible to the FEModel object.
                         print('\tFREQUENCY needs to be specified AFTER the SOLUTION it belongs to!')
                         input_error = True
                         break
-                    elif self.solutions[current_solution]['type'] != 'SteadyState':
+                    elif self.solutions[current_solution]['type'] not in ['SteadyState', 'JointHarmonic']:
                         print('\n\tERROR: (line number '+str(line_number)+')')
-                        print('\tFREQUENCY is only valid for SteadyState solutions.')
+                        print('\tFREQUENCY is only valid for SteadyState or JointHarmonic solutions.')
                         input_error = True
                         break
                     elif len(line) < 3:
@@ -622,6 +676,140 @@ is accessible to the FEModel object.
                             'nodeset': nodeset,
                             'values': values,
                         })
+
+                elif(line[0] == 'RETAIN'):
+                    if current_solution == '' or self.solutions[current_solution]['type'] != 'JointHarmonic':
+                        print('\n\tERROR: (line number '+str(line_number)+')')
+                        print('\tRETAIN is only valid after a JointHarmonic SOLUTION.')
+                        input_error = True
+                        break
+                    elif len(line) < 2:
+                        print('\n\tERROR: (line number '+str(line_number)+')')
+                        print('\tRETAIN syntax: RETAIN, <nodeset>')
+                        input_error = True
+                        break
+                    else:
+                        self.solutions[current_solution]['retain'] = int(line[1])
+
+                elif(line[0] == 'MODES'):
+                    if current_solution == '' or self.solutions[current_solution]['type'] != 'JointHarmonic':
+                        print('\n\tERROR: (line number '+str(line_number)+')')
+                        print('\tMODES is only valid after a JointHarmonic SOLUTION.')
+                        input_error = True
+                        break
+                    else:
+                        self.solutions[current_solution]['nmodes'] = int(line[1])
+
+                elif(line[0] == 'HARMONICS'):
+                    if current_solution == '' or self.solutions[current_solution]['type'] != 'JointHarmonic':
+                        print('\n\tERROR: (line number '+str(line_number)+')')
+                        print('\tHARMONICS is only valid after a JointHarmonic SOLUTION.')
+                        input_error = True
+                        break
+                    else:
+                        self.solutions[current_solution]['harmonics'] = int(line[1])
+
+                elif(line[0] == 'ZETA'):
+                    if current_solution == '' or self.solutions[current_solution]['type'] != 'JointHarmonic':
+                        print('\n\tERROR: (line number '+str(line_number)+')')
+                        print('\tZETA is only valid after a JointHarmonic SOLUTION.')
+                        input_error = True
+                        break
+                    elif len(line) >= 3:
+                        self.solutions[current_solution]['se_zeta'][int(line[1])] = float(line[2])
+                    elif len(line) >= 2:
+                        self.solutions[current_solution]['zeta'] = float(line[1])
+                    else:
+                        print('\n\tERROR: (line number '+str(line_number)+')')
+                        print('\tZETA syntax: ZETA, <damping ratio>   or   ZETA, <superelement>, <damping ratio>')
+                        input_error = True
+                        break
+
+                elif(line[0] == 'LEVELS'):
+                    if current_solution == '' or self.solutions[current_solution]['type'] != 'JointHarmonic':
+                        print('\n\tERROR: (line number '+str(line_number)+')')
+                        print('\tLEVELS is only valid after a JointHarmonic SOLUTION.')
+                        input_error = True
+                        break
+                    else:
+                        self.solutions[current_solution]['levels'] = [float(x) for x in line[1:]]
+
+                elif(line[0] == 'BOLT'):
+                    if current_solution == '' or self.solutions[current_solution]['type'] != 'JointHarmonic':
+                        print('\n\tERROR: (line number '+str(line_number)+')')
+                        print('\tBOLT is only valid after a JointHarmonic SOLUTION.')
+                        input_error = True
+                        break
+                    elif len(line) < 4:
+                        print('\n\tERROR: (line number '+str(line_number)+')')
+                        print('\tBOLT syntax: BOLT, <nodeset A>, <nodeset B>, <tolerance>')
+                        input_error = True
+                        break
+                    else:
+                        preload = float(line[4]) if len(line) > 4 and line[4] not in ('',) else 0.0
+                        group = int(line[5]) if len(line) > 5 and str(line[5]).strip() != '' else None
+                        self.solutions[current_solution]['bolts'].append({
+                            'a': int(line[1]), 'b': int(line[2]),
+                            'tolerance': float(line[3]), 'preload': preload,
+                            'group': group,
+                        })
+
+                elif(line[0] == 'CONTACT'):
+                    if current_solution == '' or self.solutions[current_solution]['type'] != 'JointHarmonic':
+                        print('\n\tERROR: (line number '+str(line_number)+')')
+                        print('\tCONTACT is only valid after a JointHarmonic SOLUTION.')
+                        input_error = True
+                        break
+                    elif len(line) < 5:
+                        print('\n\tERROR: (line number '+str(line_number)+')')
+                        print('\tCONTACT syntax: CONTACT, <nodeset A>, <nodeset B>, <tolerance>, <penalty>')
+                        input_error = True
+                        break
+                    else:
+                        group = int(line[5]) if len(line) > 5 and str(line[5]).strip() != '' else None
+                        self.solutions[current_solution]['contacts'].append({
+                            'a': int(line[1]), 'b': int(line[2]),
+                            'tolerance': float(line[3]), 'penalty': float(line[4]),
+                            'group': group,
+                        })
+
+                elif(line[0] == 'SUPERELEMENT'):
+                    if current_solution == '' or self.solutions[current_solution]['type'] != 'JointHarmonic':
+                        print('\n\tERROR: (line number '+str(line_number)+')')
+                        print('\tSUPERELEMENT is only valid after a JointHarmonic SOLUTION.')
+                        input_error = True
+                        break
+                    elif len(line) < 4:
+                        print('\n\tERROR: (line number '+str(line_number)+')')
+                        print('\tSUPERELEMENT syntax: SUPERELEMENT, <id>, <elementset>, <boundary nodeset> [, more nodesets]')
+                        input_error = True
+                        break
+                    else:
+                        bounds = [int(x) for x in line[3:]]
+                        self.solutions[current_solution]['superelements'].append({
+                            'id': int(line[1]),
+                            'elementset': int(line[2]),
+                            'boundary': bounds[0],
+                            'boundaries': bounds,
+                        })
+
+                elif(line[0] == 'BASE'):
+                    if current_solution == '' or self.solutions[current_solution]['type'] != 'JointHarmonic':
+                        print('\n\tERROR: (line number '+str(line_number)+')')
+                        print('\tBASE is only valid after a JointHarmonic SOLUTION.')
+                        input_error = True
+                        break
+                    elif len(line) < 4:
+                        print('\n\tERROR: (line number '+str(line_number)+')')
+                        print('\tBASE syntax: BASE, <nodeset>, <dof 1-3>, <acceleration>')
+                        input_error = True
+                        break
+                    else:
+                        self.solutions[current_solution]['base'] = {
+                            'nodeset': int(line[1]),
+                            'dof': int(line[2]),
+                            'acceleration': float(line[3]),
+                        }
 
                 elif(line[0] == 'MESHES'):
                     if current_solution == '':
@@ -1140,6 +1328,56 @@ is accessible to the FEModel object.
                     if 'modeshapes' not in self.solutions[sol]['results']:
                         print('\n\tERROR:\n\tSteadyState solution '+sol+' requires MODESHAPES.')
                         input_error = True
+
+                elif self.solutions[sol]['type'] in ['JointHarmonic']:
+                    for result in self.solutions[sol]['results']:
+                        if result not in ['displacement', 'velocity', 'acceleration', 'stress', 'strain']:
+                            print('\n\tERROR:\n\t'+result+' not supported for solution type JointHarmonic')
+                            input_error = True
+                    superelements = self.solutions[sol].get('superelements') or []
+                    se_zeta = self.solutions[sol].get('se_zeta') or {}
+                    for se in superelements:
+                        if se['id'] in se_zeta:
+                            se['zeta'] = se_zeta[se['id']]
+                    if self.solutions[sol].get('retain') is None and not superelements:
+                        print('\n\tERROR:\n\tJointHarmonic solution '+sol+' requires RETAIN, <nodeset>, or SUPERELEMENT lines.')
+                        input_error = True
+                    elif self.solutions[sol].get('retain') is not None and self.solutions[sol]['retain'] not in self.nodesets:
+                        print('\n\tERROR:\n\tRETAIN nodeset is not defined.')
+                        input_error = True
+                    for se in superelements:
+                        if se['elementset'] not in self.elementsets:
+                            print('\n\tERROR:\n\tSUPERELEMENT elementset %s is not defined.' % se['elementset'])
+                            input_error = True
+                        for ns in se.get('boundaries') or [se['boundary']]:
+                            if ns not in self.nodesets:
+                                print('\n\tERROR:\n\tSUPERELEMENT boundary nodeset %s is not defined.' % ns)
+                                input_error = True
+                    if not self.solutions[sol].get('base'):
+                        print('\n\tERROR:\n\tJointHarmonic solution '+sol+' requires BASE, <nodeset>, <dof>, <acceleration>.')
+                        input_error = True
+                    elif self.solutions[sol]['base']['nodeset'] not in self.nodesets:
+                        print('\n\tERROR:\n\tBASE nodeset is not defined.')
+                        input_error = True
+                    if not self.solutions[sol].get('frequency'):
+                        print('\n\tERROR:\n\tJointHarmonic solution '+sol+' requires FREQUENCY, fmin, fmax [, n, bias].')
+                        input_error = True
+                    for bolt in self.solutions[sol].get('bolts', []):
+                        if bolt['a'] not in self.nodesets or bolt['b'] not in self.nodesets:
+                            print('\n\tERROR:\n\tBOLT nodeset is not defined.')
+                            input_error = True
+                    for contact in self.solutions[sol].get('contacts', []):
+                        if contact['a'] not in self.nodesets or contact['b'] not in self.nodesets:
+                            print('\n\tERROR:\n\tCONTACT nodeset is not defined.')
+                            input_error = True
+                    if not self.solutions[sol].get('bolts') and not self.solutions[sol].get('contacts'):
+                        print('\n\tERROR:\n\tJointHarmonic solution '+sol+' needs a BOLT or a CONTACT.')
+                        input_error = True
+                    for load in self.solutions[sol]['loads']:
+                        if load in self.loads and self.loads[load]['type'] not in [
+                                'Force', 'ForceConcentrated', 'Torque', 'Gravity']:
+                            print('\n\tERROR:\n\tSolution '+sol+' has a load that cannot be used as a preload.')
+                            input_error = True
 
                 else:
                     pass

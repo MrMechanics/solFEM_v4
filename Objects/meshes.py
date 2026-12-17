@@ -22,6 +22,11 @@ to viewFEM.py.
     def __init__(self,nodes,elements):
         self.nodes = nodes
         self.elements = elements
+        # STEP parts (geometry + the node/element ids they contributed)
+        self.parts = {}
+        # Craig-Bampton parts for a JointHarmonic solution:
+        # {id: {'id', 'elementset', 'boundaries': [nodeset, ...]}}
+        self.superelements = {}
         # Model/GUI meshes: dict {name: {'Type', 'Boundaries', 'Loads', ...}}
         # Solver/result meshes: list of solution name strings
         self.solutions = []

@@ -71,7 +71,7 @@ and choices (selection boxes) from user.
         self.line_edits = {}
         for line in self.inputs:
             self.line_edits[line] = QtWidgets.QLineEdit()
-            maxlen = 80 if line in ('Frequency', 'Fmin', 'Fmax', 'N points', 'Bias') else 40
+            maxlen = 80 if line in ('Frequency', 'Fmin', 'Fmax', 'N points', 'Bias', 'Boundary nodesets') else 40
             self.line_edits[line].setMaxLength(maxlen)
             self.line_edits[line].setPlaceholderText(self.inputs[line])
             # Prefill so edit dialogs show current values (create dialogs too)
@@ -1316,6 +1316,7 @@ The dialog is a normal top-level window (not always-on-top of the GUI).
         self._sol_path = ''
         self._log_buf = ''
         self._busy_step = 0
+        self._user_stopped = False
 
         title = QtWidgets.QLabel('Running solver…')
         title.setAlignment(QtCore.Qt.AlignLeft)
@@ -1341,6 +1342,10 @@ The dialog is a normal top-level window (not always-on-top of the GUI).
         self._busy_timer.setInterval(500)
         self._busy_timer.timeout.connect(self._tickBusy)
 
+        self.button_stop = QtWidgets.QPushButton('Stop solver', self)
+        self.button_stop.setEnabled(False)
+        self.button_stop.clicked.connect(self._stopSolver)
+
         self.button_close = QtWidgets.QPushButton('Close', self)
         self.button_close.setEnabled(False)
         self.button_close.clicked.connect(self.accept)
@@ -1354,6 +1359,7 @@ The dialog is a normal top-level window (not always-on-top of the GUI).
 
         row = QtWidgets.QHBoxLayout()
         row.addStretch(1)
+        row.addWidget(self.button_stop)
         row.addWidget(self.button_close)
         layout.addLayout(row)
         self.setLayout(layout)
@@ -1392,7 +1398,9 @@ The dialog is a normal top-level window (not always-on-top of the GUI).
 
         self._title.setText('Running solver…')
         self._busy_step = 0
+        self._user_stopped = False
         self.status.setText('Working')
+        self.button_stop.setEnabled(False)
         self.button_close.setEnabled(False)
         self.log.clear()
         self._log_buf = ''
@@ -1431,8 +1439,11 @@ The dialog is a normal top-level window (not always-on-top of the GUI).
             self._title.setText('Solver failed')
             self.status.setText('Could not start solver process.')
             self.appendLog('\nERROR: could not start Python solver process.\n')
+            self.button_stop.setEnabled(False)
             self.button_close.setEnabled(True)
             self._proc = None
+            return
+        self.button_stop.setEnabled(True)
 
     def _onReadyRead(self):
         if self._proc is None:
@@ -1451,6 +1462,7 @@ The dialog is a normal top-level window (not always-on-top of the GUI).
             self._busy_timer.stop()
             self._title.setText('Solver failed')
             self.status.setText('Failed to start solver process.')
+            self.button_stop.setEnabled(False)
             self.button_close.setEnabled(True)
 
     def _onFinished(self, exit_code, exit_status):
@@ -1459,6 +1471,15 @@ The dialog is a normal top-level window (not always-on-top of the GUI).
         if self._log_buf:
             self.appendLog(self._log_buf)
             self._log_buf = ''
+
+        self.button_stop.setEnabled(False)
+        if self._user_stopped:
+            self._title.setText('Solver stopped')
+            self.status.setText('Stopped by user.')
+            self.appendLog('\nSolver stopped. This run did not finish.\n')
+            self.button_close.setEnabled(True)
+            self._proc = None
+            return
 
         ok = (exit_status == QtCore.QProcess.NormalExit and exit_code == 0)
         if ok:
@@ -1476,6 +1497,29 @@ The dialog is a normal top-level window (not always-on-top of the GUI).
         self.button_close.setEnabled(True)
         self._proc = None
 
+    def _stopSolver(self):
+        '''End the solver process and any children it spawned.'''
+        if not self.isRunning():
+            return
+        answer = QtWidgets.QMessageBox.question(
+            self,
+            'Stop solver',
+            'Stop the solver? This run will not finish.',
+            QtWidgets.QMessageBox.Yes | QtWidgets.QMessageBox.No,
+            QtWidgets.QMessageBox.No)
+        if answer != QtWidgets.QMessageBox.Yes:
+            return
+        self._user_stopped = True
+        self.button_stop.setEnabled(False)
+        self.status.setText('Stopping…')
+        self.appendLog('\nStopping solver…\n')
+        pid = int(self._proc.processId())
+        self._proc.kill()
+        # On Windows, kill() does not always take child processes with it.
+        if sys.platform == 'win32' and pid > 0:
+            QtCore.QProcess.startDetached(
+                'taskkill', ['/F', '/T', '/PID', str(pid)])
+
     def closeEvent(self, event):
         if self.isRunning():
             # Separate process — allow closing the dialog without killing the job,
@@ -1485,6 +1529,511 @@ The dialog is a normal top-level window (not always-on-top of the GUI).
             return
         event.accept()
 
+
+class JointHarmonicDialog(QtWidgets.QDialog):
+    '''
+    Compact Joint Harmonic setup.
+
+    Each connection joins two superelements. The left one is the contact
+    slave: the normal points out of that part toward the right-hand part.
+    Bolt preload, contact penalty and the pairing tolerance sit on each
+    connection because the solver needs all three.
+    '''
+
+    def __init__(self, gui, title, values, mesh_name, sol_name, stored):
+        super(JointHarmonicDialog, self).__init__(gui)
+        self.gui = gui
+        self.model = gui.model
+        self.values = values
+        self._blocks = []
+        self._building = False
+
+        self.setWindowTitle(title)
+        self.setWindowIcon(QtGui.QIcon('../Icons/icon_view_result.png'))
+        self.setMinimumWidth(900)
+
+        stored = stored or {}
+        joint = stored.get('Joint', {}) if stored else {}
+        meshes = [name for name in self.model.meshes if name != 'tmpmesh']
+        if mesh_name not in meshes and meshes:
+            mesh_name = meshes[0]
+        if stored:
+            results = gui._solutionResultText(stored)
+        else:
+            results = 'disp, accl'
+        fmin, fmax, npts, bias = gui._solutionFrequencyParts(
+            stored, ['1.0', '500.0', '12', '1'])
+
+        root = QtWidgets.QVBoxLayout()
+        root.setContentsMargins(16, 16, 16, 16)
+        root.setSpacing(10)
+
+        header = QtWidgets.QGridLayout()
+        header.setHorizontalSpacing(8)
+        header.setVerticalSpacing(6)
+        for col in (1, 3, 5, 7):
+            header.setColumnStretch(col, 1)
+
+        self.name_edit = self._edit(sol_name)
+        self.mesh_box = QtWidgets.QComboBox()
+        self.mesh_box.addItems(meshes)
+        if mesh_name in meshes:
+            self.mesh_box.setCurrentIndex(meshes.index(mesh_name))
+        self.results_edit = self._edit(results)
+        self.base_set = self._edit(str(joint.get('Base set', '1')))
+        self.base_dof = self._edit(str(joint.get('Base dof', '2')))
+        self.base_accel = self._edit(str(joint.get('Base accel', '1.0')))
+        self.levels_edit = self._edit(str(joint.get('Levels', '1, 5')))
+        self.modes_edit = self._edit(str(joint.get('Modes', '10')))
+        self.harmonics_edit = self._edit(str(joint.get('Harmonics', '5')))
+        self.fmin_edit = self._edit(fmin)
+        self.fmax_edit = self._edit(fmax)
+        self.npts_edit = self._edit(npts)
+        self.bias_edit = self._edit(bias)
+
+        fields = (
+            (0, 0, 'Name', self.name_edit),
+            (0, 2, 'Base Nodeset', self.base_set),
+            (0, 4, 'Levels', self.levels_edit),
+            (0, 6, 'Freq min', self.fmin_edit),
+            (1, 0, 'Mesh', self.mesh_box),
+            (1, 2, 'Base DOF', self.base_dof),
+            (1, 4, 'Modes', self.modes_edit),
+            (1, 6, 'Freq max', self.fmax_edit),
+            (2, 0, 'Results', self.results_edit),
+            (2, 2, 'Base Accel', self.base_accel),
+            (2, 4, 'Harmonics', self.harmonics_edit),
+            (2, 6, 'N points', self.npts_edit),
+            (3, 6, 'Bias', self.bias_edit),
+        )
+        for row, col, label, widget in fields:
+            header.addWidget(self._label(label), row, col)
+            header.addWidget(widget, row, col + 1)
+        self.base_dof.setToolTip('1, 2 or 3, for the global X, Y or Z direction.')
+        self.base_accel.setToolTip('Fixture acceleration amplitude in that direction.')
+        self.levels_edit.setToolTip('Multipliers on the base acceleration, separated by commas.')
+        self.results_edit.setToolTip('disp, velc, accl, strs, strn')
+
+        self.count_edit = self._edit('1')
+        self.count_edit.setMaximumWidth(80)
+        header.addWidget(self._label('Number of connections'), 4, 0, 1, 1)
+        header.addWidget(self.count_edit, 4, 1)
+        root.addLayout(header)
+
+        self.scroll = QtWidgets.QScrollArea()
+        self.scroll.setWidgetResizable(True)
+        self.scroll.setFrameShape(QtWidgets.QFrame.NoFrame)
+        screen = QtWidgets.QApplication.desktop().availableGeometry(self)
+        self.scroll.setMaximumHeight(max(220, screen.height() - 480))
+        host = QtWidgets.QWidget()
+        self.conn_layout = QtWidgets.QVBoxLayout(host)
+        self.conn_layout.setContentsMargins(0, 0, 0, 0)
+        self.conn_layout.setSpacing(4)
+        self.scroll.setWidget(host)
+        root.addWidget(self.scroll)
+
+        buttons = QtWidgets.QHBoxLayout()
+        cancel = QtWidgets.QPushButton('Cancel', self)
+        cancel.clicked.connect(self.reject)
+        ok = QtWidgets.QPushButton('OK', self)
+        ok.setDefault(True)
+        ok.clicked.connect(self.accept)
+        buttons.addStretch(1)
+        buttons.addWidget(cancel)
+        buttons.addWidget(ok)
+        root.addLayout(buttons)
+        self.setLayout(root)
+
+        seed = self._initial_connections(joint, self.mesh_box.currentText())
+        self._rebuild_connections(len(seed), seed=seed)
+        self.mesh_box.currentTextChanged.connect(self._mesh_changed)
+        self.count_edit.editingFinished.connect(self._count_edited)
+        self._center()
+
+    def _label(self, text):
+        lab = QtWidgets.QLabel(text)
+        lab.setAlignment(QtCore.Qt.AlignRight | QtCore.Qt.AlignVCenter)
+        return lab
+
+    def _edit(self, text):
+        box = QtWidgets.QLineEdit()
+        box.setText('' if text is None else str(text))
+        box.setMaxLength(80)
+        return box
+
+    def _center(self):
+        window_geometry = self.frameGeometry()
+        mousepointer_position = QtWidgets.QApplication.desktop().cursor().pos()
+        screen = QtWidgets.QApplication.desktop().screenNumber(mousepointer_position)
+        centerPoint = QtWidgets.QApplication.desktop().screenGeometry(screen).center()
+        window_geometry.moveCenter(centerPoint)
+        self.move(window_geometry.topLeft())
+
+    def _se_ids(self, mesh_name):
+        mesh = self.model.meshes.get(mesh_name)
+        ses = getattr(mesh, 'superelements', None) or {}
+        return [str(sid) for sid in sorted(ses)]
+
+    def _blank_connection(self):
+        ids = self._se_ids(self.mesh_box.currentText())
+        return {
+            'se_a': ids[0] if ids else '',
+            'se_b': ids[1] if len(ids) > 1 else (ids[0] if ids else ''),
+            'bolt_a': '', 'bolt_b': '',
+            'contact_a': '', 'contact_b': '',
+            'preload': '0', 'penalty': '1e5', 'tolerance': '0.1',
+        }
+
+    def _initial_connections(self, joint, mesh_name):
+        conns = joint.get('Connections')
+        if isinstance(conns, list) and conns:
+            rows = []
+            for conn in conns:
+                row = self._blank_connection()
+                for key in row:
+                    if key in conn and conn.get(key) is not None:
+                        row[key] = str(conn.get(key))
+                rows.append(row)
+            return rows
+        if joint.get('Bolt A') or joint.get('Bolt B') or joint.get('Contact A') or joint.get('Contact B'):
+            row = self._blank_connection()
+            row.update({
+                'bolt_a': str(joint.get('Bolt A', '')),
+                'bolt_b': str(joint.get('Bolt B', '')),
+                'contact_a': str(joint.get('Contact A', '')),
+                'contact_b': str(joint.get('Contact B', '')),
+                'preload': str(joint.get('Preload', '0')),
+                'penalty': str(joint.get('Penalty', '1e6')),
+                'tolerance': str(joint.get('Tolerance', '1e-4')),
+            })
+            return [row]
+        return [self._blank_connection()]
+
+    def _fill_se_combo(self, box, selected):
+        ids = self._se_ids(self.mesh_box.currentText())
+        selected = '' if selected is None else str(selected)
+        box.blockSignals(True)
+        box.clear()
+        for sid in ids:
+            box.addItem('Superelement %s' % sid, sid)
+        if selected in ids:
+            box.setCurrentIndex(ids.index(selected))
+        elif ids:
+            box.setCurrentIndex(0)
+        box.blockSignals(False)
+
+    def _snapshot(self):
+        rows = []
+        for block in self._blocks:
+            rows.append({
+                'se_a': block['se_a'].currentData() or '',
+                'se_b': block['se_b'].currentData() or '',
+                'bolt_a': block['bolt_a'].text().strip(),
+                'bolt_b': block['bolt_b'].text().strip(),
+                'contact_a': block['contact_a'].text().strip(),
+                'contact_b': block['contact_b'].text().strip(),
+                'preload': block['preload'].text().strip(),
+                'penalty': block['penalty'].text().strip(),
+                'tolerance': block['tolerance'].text().strip(),
+            })
+        return rows
+
+    def _clear_connections(self):
+        while self.conn_layout.count():
+            item = self.conn_layout.takeAt(0)
+            widget = item.widget()
+            if widget is not None:
+                widget.deleteLater()
+        self._blocks = []
+
+    def _add_block(self, row):
+        wrap = QtWidgets.QWidget()
+        grid = QtWidgets.QGridLayout(wrap)
+        grid.setContentsMargins(0, 6, 0, 0)
+        grid.setHorizontalSpacing(8)
+        grid.setVerticalSpacing(6)
+        for col in (1, 2, 4, 5, 7):
+            grid.setColumnStretch(col, 1)
+
+        sep = QtWidgets.QLabel('--- ~ --- ~ ---')
+        sep.setAlignment(QtCore.Qt.AlignCenter)
+        grid.addWidget(sep, 0, 0, 1, 8)
+
+        se_a = QtWidgets.QComboBox()
+        se_b = QtWidgets.QComboBox()
+        self._fill_se_combo(se_a, row.get('se_a', ''))
+        self._fill_se_combo(se_b, row.get('se_b', ''))
+        if not row.get('se_b') and se_b.count() > 1 and se_a.currentData() == se_b.currentData():
+            se_b.setCurrentIndex(1)
+        se_a.setToolTip('Contact slave. The normal points out of this part, toward the other part.')
+        se_b.setToolTip('Contact master. The normal points toward this part.')
+        grid.addWidget(se_a, 1, 2, 1, 3)
+        grid.addWidget(se_b, 1, 5, 1, 3)
+
+        bolt_label = self._label('Bolt nodes\n(Nodeset)')
+        bolt_label.setToolTip('Nodeset of bolt nodes on each superelement. Matching nodes are tied.')
+        grid.addWidget(bolt_label, 2, 0, 1, 2)
+        bolt_a = self._edit(row.get('bolt_a', ''))
+        bolt_b = self._edit(row.get('bolt_b', ''))
+        bolt_a.setPlaceholderText('nodeset')
+        bolt_b.setPlaceholderText('nodeset')
+        grid.addWidget(bolt_a, 2, 2, 1, 3)
+        grid.addWidget(bolt_b, 2, 5, 1, 3)
+
+        contact_label = self._label('Contact nodes\n(Nodeset)')
+        contact_label.setToolTip('Nodeset of contact nodes on each superelement.')
+        grid.addWidget(contact_label, 3, 0, 1, 2)
+        contact_a = self._edit(row.get('contact_a', ''))
+        contact_b = self._edit(row.get('contact_b', ''))
+        contact_a.setPlaceholderText('nodeset')
+        contact_b.setPlaceholderText('nodeset')
+        grid.addWidget(contact_a, 3, 2, 1, 3)
+        grid.addWidget(contact_b, 3, 5, 1, 3)
+
+        pre_label = self._label('Preload')
+        pre_label.setToolTip('Force in each bolt pair. It is shared by this connection\'s contact pairs as an initial interference.')
+        pen_label = self._label('Penalty')
+        pen_label.setToolTip('Contact stiffness. A closed pair pushes back with penalty times the penetration.')
+        tol_label = self._label('Tolerance')
+        tol_label.setToolTip('Maximum distance for pairing a bolt node or a contact node with the other part.')
+        preload = self._edit(row.get('preload', '0'))
+        penalty = self._edit(row.get('penalty', '1e5'))
+        tolerance = self._edit(row.get('tolerance', '0.1'))
+        grid.addWidget(pre_label, 4, 0)
+        grid.addWidget(preload, 4, 1, 1, 2)
+        grid.addWidget(pen_label, 4, 3)
+        grid.addWidget(penalty, 4, 4, 1, 2)
+        grid.addWidget(tol_label, 4, 6)
+        grid.addWidget(tolerance, 4, 7)
+
+        self.conn_layout.addWidget(wrap)
+        self._blocks.append({
+            'se_a': se_a, 'se_b': se_b,
+            'bolt_a': bolt_a, 'bolt_b': bolt_b,
+            'contact_a': contact_a, 'contact_b': contact_b,
+            'preload': preload, 'penalty': penalty, 'tolerance': tolerance,
+        })
+
+    def _rebuild_connections(self, n, seed=None):
+        saved = list(seed) if seed is not None else self._snapshot()
+        while len(saved) < n:
+            saved.append(self._blank_connection())
+        saved = saved[:n]
+        self._building = True
+        self._clear_connections()
+        for row in saved:
+            self._add_block(row)
+        self.count_edit.blockSignals(True)
+        self.count_edit.setText(str(n))
+        self.count_edit.blockSignals(False)
+        self._building = False
+
+    def _count_edited(self):
+        if self._building:
+            return
+        text = self.count_edit.text().strip()
+        if not text.isdigit():
+            return
+        n = int(text)
+        if n < 1 or n > 20 or n == len(self._blocks):
+            return
+        self._rebuild_connections(n)
+
+    def _mesh_changed(self, _name):
+        if self._building:
+            return
+        ids = self._se_ids(self.mesh_box.currentText())
+        for block in self._blocks:
+            keep_a = block['se_a'].currentData()
+            keep_b = block['se_b'].currentData()
+            self._fill_se_combo(block['se_a'], keep_a)
+            self._fill_se_combo(block['se_b'], keep_b)
+            if (keep_b not in ids and block['se_b'].count() > 1
+                    and block['se_a'].currentData() == block['se_b'].currentData()):
+                block['se_b'].setCurrentIndex(1 if block['se_a'].currentIndex() == 0 else 0)
+
+    def _nodes_on_superelement(self, mesh_name, se_id, nodeset):
+        mesh = self.model.meshes.get(mesh_name)
+        ses = getattr(mesh, 'superelements', None) or {}
+        try:
+            se = ses.get(int(se_id))
+        except (TypeError, ValueError):
+            se = None
+        if se is None or mesh is None:
+            return None, []
+        attached = self.model._nodesAttachedToElementset(se.get('elementset'), mesh)
+        stray = []
+        for nid in self.model._nodesetIds(int(nodeset)):
+            if nid not in attached:
+                stray.append(nid)
+        return se, stray
+
+    def _collect(self):
+        text = self.count_edit.text().strip()
+        if not text.isdigit() or not (1 <= int(text) <= 20):
+            return None, 'Number of connections must be a whole number from 1 to 20.'
+        if int(text) != len(self._blocks):
+            self._rebuild_connections(int(text))
+
+        errors = []
+        name = self.name_edit.text().strip()
+        mesh_name = self.mesh_box.currentText()
+        if not name:
+            errors.append('The solution needs a name.')
+        if mesh_name not in self.model.meshes:
+            errors.append('Pick a mesh.')
+        results = [part.strip() for part in self.results_edit.text().split(',') if part.strip()]
+        allowed = ('disp', 'velc', 'accl', 'strs', 'strn')
+        bad = [part for part in results if part not in allowed]
+        if not results:
+            errors.append('Results needs at least one of: disp, velc, accl, strs, strn.')
+        elif bad:
+            errors.append('These results are not used by a Joint Harmonic solution: %s.' % ', '.join(bad))
+
+        base_set = self.base_set.text().strip()
+        if not base_set.isdigit() or int(base_set) not in self.model.nodesets:
+            errors.append('Base Nodeset must be an existing nodeset.')
+        base_dof = self.base_dof.text().strip()
+        if base_dof not in ('1', '2', '3'):
+            errors.append('Base DOF must be 1, 2 or 3.')
+        try:
+            float(self.base_accel.text().strip())
+        except ValueError:
+            errors.append('Base Accel must be a number.')
+        levels = [part.strip() for part in self.levels_edit.text().split(',') if part.strip()]
+        if not levels:
+            errors.append('Levels needs at least one multiplier.')
+        else:
+            for part in levels:
+                try:
+                    float(part)
+                except ValueError:
+                    errors.append('Levels must be numbers separated by commas.')
+                    break
+        for label, widget, kind in (
+                ('Modes', self.modes_edit, 'int'),
+                ('Harmonics', self.harmonics_edit, 'int'),
+                ('N points', self.npts_edit, 'int'),
+                ('Freq min', self.fmin_edit, 'float'),
+                ('Freq max', self.fmax_edit, 'float'),
+                ('Bias', self.bias_edit, 'float')):
+            raw = widget.text().strip()
+            try:
+                value = int(raw) if kind == 'int' else float(raw)
+            except ValueError:
+                errors.append('%s must be a number.' % label)
+                continue
+            if label == 'Modes' and value < 0:
+                errors.append('Modes must be zero or greater.')
+            if label == 'Harmonics' and value < 1:
+                errors.append('Harmonics must be 1 or greater.')
+            if label == 'N points' and value < 2:
+                errors.append('N points must be 2 or greater.')
+        try:
+            if float(self.fmax_edit.text()) <= float(self.fmin_edit.text()):
+                errors.append('Freq max must be greater than Freq min.')
+        except ValueError:
+            pass
+
+        ids = self._se_ids(mesh_name)
+        if len(ids) < 2:
+            errors.append('A Joint Harmonic solution must have superelements. This mesh needs at least two.')
+
+        connections = self._snapshot()
+        for index, conn in enumerate(connections, start=1):
+            if conn['se_a'] not in ids or conn['se_b'] not in ids:
+                errors.append('Connection %d needs two superelements on this mesh.' % index)
+            elif conn['se_a'] == conn['se_b']:
+                errors.append('Connection %d must join two different superelements.' % index)
+            bolts = (conn['bolt_a'], conn['bolt_b'])
+            contacts = (conn['contact_a'], conn['contact_b'])
+            bolt_filled = [item for item in bolts if item]
+            contact_filled = [item for item in contacts if item]
+            if len(bolt_filled) == 1:
+                errors.append('Connection %d needs a bolt nodeset on both superelements.' % index)
+            if len(contact_filled) == 1:
+                errors.append('Connection %d needs a contact nodeset on both superelements.' % index)
+            if not bolt_filled and not contact_filled:
+                errors.append('Connection %d needs bolt nodesets, contact nodesets, or both.' % index)
+            try:
+                preload = float(conn['preload']) if conn['preload'] else 0.0
+            except ValueError:
+                errors.append('Connection %d preload must be a number.' % index)
+                preload = 0.0
+            if preload < 0:
+                errors.append('Connection %d preload must be zero or positive.' % index)
+            if preload and not contact_filled:
+                errors.append('Connection %d preload needs contact nodes. The clamp is an interference in those pairs.' % index)
+            try:
+                penalty = float(conn['penalty']) if conn['penalty'] else 0.0
+            except ValueError:
+                errors.append('Connection %d penalty must be a number.' % index)
+                penalty = 0.0
+            if contact_filled and penalty <= 0:
+                errors.append('Connection %d penalty must be greater than zero.' % index)
+            try:
+                tolerance = float(conn['tolerance'])
+            except ValueError:
+                errors.append('Connection %d tolerance must be a number.' % index)
+                tolerance = 0.0
+            if tolerance <= 0:
+                errors.append('Connection %d tolerance must be greater than zero.' % index)
+
+            pairs = []
+            if len(bolt_filled) == 2:
+                pairs.append(('bolt', conn['se_a'], conn['bolt_a']))
+                pairs.append(('bolt', conn['se_b'], conn['bolt_b']))
+            if len(contact_filled) == 2:
+                pairs.append(('contact', conn['se_a'], conn['contact_a']))
+                pairs.append(('contact', conn['se_b'], conn['contact_b']))
+            for kind, se_id, nodeset in pairs:
+                if not str(nodeset).isdigit() or int(nodeset) not in self.model.nodesets:
+                    errors.append('Connection %d %s nodeset %s does not exist.' % (index, kind, nodeset))
+                    continue
+                if not self.model._nodesetIds(int(nodeset)):
+                    errors.append('Connection %d %s nodeset %s is empty.' % (index, kind, nodeset))
+                    continue
+                _se, stray = self._nodes_on_superelement(mesh_name, se_id, nodeset)
+                if stray:
+                    shown = ', '.join(str(n) for n in stray[:8])
+                    if len(stray) > 8:
+                        shown += ', ...'
+                    errors.append(
+                        'Connection %d: nodeset %s is not on superelement %s (%s).' % (
+                            index, nodeset, se_id, shown))
+
+        if errors:
+            shown = errors[:8]
+            if len(errors) > 8:
+                shown.append('... and %d more.' % (len(errors) - 8))
+            return None, '\n'.join(shown)
+
+        return {
+            'Type': 'JointHarmonic',
+            'Name': name,
+            'Mesh': mesh_name,
+            'Results': ', '.join(results),
+            'Base set': base_set,
+            'Base dof': base_dof,
+            'Base accel': self.base_accel.text().strip(),
+            'Levels': ', '.join(levels),
+            'Modes': self.modes_edit.text().strip(),
+            'Harmonics': self.harmonics_edit.text().strip(),
+            'Fmin': self.fmin_edit.text().strip(),
+            'Fmax': self.fmax_edit.text().strip(),
+            'N points': self.npts_edit.text().strip(),
+            'Bias': self.bias_edit.text().strip(),
+            'Connections': connections,
+        }, None
+
+    def accept(self):
+        data, error = self._collect()
+        if error:
+            QtWidgets.QMessageBox.warning(self, 'Joint Harmonic Solution', error)
+            return
+        self.values.clear()
+        self.values.update(data)
+        super(JointHarmonicDialog, self).accept()
 
 
 
