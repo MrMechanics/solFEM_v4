@@ -33,7 +33,7 @@ from resultfields import (
     resolveSubresult, scalarKeys, BEAM_TYPES, CONTINUUM_TYPES,
     HISTORY_NODE_RESULTS, HISTORY_ELEMENT_RESULTS,
     HISTORY_RESULT_TREE_LABELS, NODE_DOF_NAMES, NODE_DOF_TREE_LABELS,
-    FRF_PART_TREE,
+    FRF_PART_TREE, animationGroups, levelLabel,
 )
 from modelFEM import Model
 from meshFEM import *
@@ -42,6 +42,7 @@ from selector import *
 from converter import *
 from meshes import *
 from reader import *
+from parts import cssColorNames, cssColorRGB, closestCssColor, ensurePartColor
 
 try:
     from OpenGL.GL import *
@@ -271,6 +272,18 @@ is an OpenGL widget running inside this framework.
         meshgeometry = QtWidgets.QAction(QtGui.QIcon('../Icons/icon_mesh_geometry.png'),'Mesh Geometry', self)
         meshgeometry.setStatusTip('Mesh selected STEP parts with Gmsh')
         meshgeometry.triggered.connect(self.meshGeometry)
+
+        makeVertexNodeset = QtWidgets.QAction('Make Nodeset', self)
+        makeVertexNodeset.setStatusTip('Create a nodeset from the mesh nodes on the selected vertices')
+        makeVertexNodeset.triggered.connect(self.makeVertexNodeset)
+
+        makeLineNodeset = QtWidgets.QAction('Make Nodeset', self)
+        makeLineNodeset.setStatusTip('Create a nodeset from the mesh nodes on the selected lines')
+        makeLineNodeset.triggered.connect(self.makeLineNodeset)
+
+        makeFaceNodeset = QtWidgets.QAction('Make Nodeset', self)
+        makeFaceNodeset.setStatusTip('Create a nodeset from the mesh nodes on the selected faces')
+        makeFaceNodeset.triggered.connect(self.makeFaceNodeset)
 
         delete = QtWidgets.QAction(QtGui.QIcon('../Icons/icon_delete.png'),'Delete', self)
         delete.setStatusTip('Delete sets, mesh, material, solutions, boundaries, loads...')
@@ -516,9 +529,17 @@ is an OpenGL widget running inside this framework.
         nodeset.setStatusTip('Create a nodeset')
         nodeset.triggered.connect(self.createNodeset)
 
+        pairnodesets = QtWidgets.QAction(QtGui.QIcon('../Icons/icon_create_nodeset.png'), 'Pair Nodesets', self)
+        pairnodesets.setStatusTip('Create nodesets of nodes that lie within a tolerance of another nodeset')
+        pairnodesets.triggered.connect(self.pairNodesets)
+
         elementset = QtWidgets.QAction(QtGui.QIcon('../Icons/icon_create_elementset.png'),'Create Elementset', self)
         elementset.setStatusTip('Create an elementset')
         elementset.triggered.connect(self.createElementset)
+
+        checkquality = QtWidgets.QAction(QtGui.QIcon('../Icons/icon_get_info.png'), 'Check Element Quality', self)
+        checkquality.setStatusTip('Check quality of the selected elements')
+        checkquality.triggered.connect(self.checkElementQuality)
 
         material = QtWidgets.QAction(QtGui.QIcon('../Icons/icon_new_material.png'),'Create Material', self)
         material.setStatusTip('Create a material')
@@ -730,6 +751,12 @@ is an OpenGL widget running inside this framework.
         geometryMenu.addAction(seedgeometry)
         geometryMenu.addAction(meshfaces)
         geometryMenu.addAction(meshgeometry)
+        verticesMenu = geometryMenu.addMenu('&Vertices')
+        verticesMenu.addAction(makeVertexNodeset)
+        linesMenu = geometryMenu.addMenu('&Lines')
+        linesMenu.addAction(makeLineNodeset)
+        facesMenu = geometryMenu.addMenu('&Faces')
+        facesMenu.addAction(makeFaceNodeset)
         meshMenu = menubar.addMenu('&Mesh')
         meshMenu.addAction(meshview)
         meshMenu.addAction(mesh)
@@ -741,6 +768,7 @@ is an OpenGL widget running inside this framework.
         nodeMenu.addAction(fusenodes)
         nodeMenu.addAction(distance)
         nodeMenu.addAction(nodeset)
+        nodeMenu.addAction(pairnodesets)
         nodeMenu.addAction(renumberNodes)
         elementMenu = meshMenu.addMenu('&Elements')
         elementMenu.addAction(element)
@@ -757,6 +785,7 @@ is an OpenGL widget running inside this framework.
         elementMenu.addAction(splitbeams)
         elementMenu.addAction(beamorient)
         elementMenu.addAction(elementset)
+        elementMenu.addAction(checkquality)
         elementMenu.addAction(renumberElements)
         materialMenu = meshMenu.addMenu('&Materials')
         materialMenu.addAction(material)
@@ -1308,6 +1337,8 @@ is an OpenGL widget running inside this framework.
         del tmpmodel.gui
         tmpmodel.nodesets = self.model.nodesets
         tmpmodel.elementsets = self.model.elementsets
+        tmpmodel.nodeset_names = dict(getattr(self.model, 'nodeset_names', {}) or {})
+        tmpmodel.elementset_names = dict(getattr(self.model, 'elementset_names', {}) or {})
         tmpmodel.materials = self.model.materials
         tmpmodel.sections = self.model.sections
         tmpmodel.meshes = self.model.meshes
@@ -2332,7 +2363,12 @@ is an OpenGL widget running inside this framework.
         meshParts['inOrder'] = ['Parts', 'Element', 'Global size']
         self.new_part_mesh = {}
         self.selectionWidget = InputDialog(meshParts, 'Mesh Parts', self.new_part_mesh)
-        if self.selectionWidget.exec_() != QtWidgets.QDialog.Accepted:
+        accepted = self.selectionWidget.exec_() == QtWidgets.QDialog.Accepted
+        # Closing the parentless mesh dialog returns activation to this window.
+        self.selectionWidget.close()
+        self.raise_()
+        self.activateWindow()
+        if not accepted:
             return
         part_names = [n.strip() for n in self.new_part_mesh.get('Parts', '').split(',') if n.strip()]
         if not part_names:
@@ -2368,7 +2404,16 @@ is an OpenGL widget running inside this framework.
         finally:
             self.suspend_viewer = False
             progress.setValue(100)
+            # A hidden progress dialog can stay the active window and block
+            # shortcuts. Destroy it, then give activation back to this window.
+            progress.reset()
+            progress.hide()
             progress.close()
+            progress.deleteLater()
+            QtCore.QCoreApplication.sendPostedEvents(None, QtCore.QEvent.DeferredDelete)
+        self.raise_()
+        self.activateWindow()
+        QtWidgets.QApplication.processEvents()
         self.viewer.update()
 
 
@@ -2787,9 +2832,14 @@ is an OpenGL widget running inside this framework.
 
     def _currentModelMesh(self):
         name = self.model.realMeshName()
-        if name in (None, 'None') or name not in self.model.meshes:
-            return None, None
-        return name, self.model.meshes[name]
+        if name not in (None, 'None') and name in self.model.meshes:
+            return name, self.model.meshes[name]
+        geom = self._stepGeometry()
+        if geom is not None:
+            name = geom.get('mesh_name')
+            if name in self.model.meshes:
+                return name, self.model.meshes[name]
+        return None, None
 
 
     def _findSuperelement(self, sid):
@@ -3235,6 +3285,7 @@ is an OpenGL widget running inside this framework.
                 self.model.meshes['tmpmesh'].displayLists = {'solutions': {}}
 
                 self.model.buildDisplayList(self.model.meshes['tmpmesh'],[solution,result,subresult])
+                self._attachPartsToTempMesh(currentMesh)
                 self.model.selected_elements.clear()
                 self.model.selected_nodes.clear()
                 self.viewer.viewNewResults = True
@@ -3287,6 +3338,7 @@ is an OpenGL widget running inside this framework.
                 self.model.meshes['tmpmesh'].viewRadius = currentMesh.viewRadius
                 self.model.meshes['tmpmesh'].displayLists = {'solutions': {}}
             self.model.buildDisplayList(self.model.meshes['tmpmesh'])
+            self._attachPartsToTempMesh(currentMesh)
             self.model.selected_elements.clear()
             self.model.selected_nodes.clear()
             self.new_mesh_view = {'Mesh': 'tmpmesh'}
@@ -3300,7 +3352,15 @@ is an OpenGL widget running inside this framework.
     Restores any hidden elements back into viewer.
     '''
         if hasattr(self.viewer,'currentMesh_reset'):
-            self.viewer.currentMesh = self.viewer.currentMesh_reset
+            real = self.viewer.currentMesh_reset
+            mesh = self.model.meshes.get(real)
+            if mesh is not None:
+                hidden = getattr(mesh, 'hidden_parts', None)
+                if hidden:
+                    hidden.clear()
+                mesh.part_hide_active = False
+            self.pending_geometry_rebuild = real
+            self.viewer.currentMesh = real
             self.model.buildDisplayList(self.model.meshes[self.viewer.currentMesh])
             self.new_mesh_view = {'Mesh': self.viewer.currentMesh}
             del self.model.meshes['tmpmesh']
@@ -3719,6 +3779,154 @@ is an OpenGL widget running inside this framework.
                 print('\n\tDistance between nodes '+str(node2)+' and '+str(node1)+': '+str(distance))
             else:
                 print('\n\tTo measure distance, select two nodes.')
+
+
+    def makeVertexNodeset(self):
+        self._makeGeometryNodeset('vertices')
+
+
+    def makeLineNodeset(self):
+        self._makeGeometryNodeset('lines')
+
+
+    def makeFaceNodeset(self):
+        self._makeGeometryNodeset('faces')
+
+
+    def _makeGeometryNodeset(self, kind):
+        '''
+        Create one nodeset from the mesh nodes on the selected
+        vertices, lines or faces.
+        '''
+        labels = {
+            'vertices': ('vertex', 'vertices'),
+            'lines': ('line', 'lines'),
+            'faces': ('face', 'faces'),
+        }
+        one, many = labels[kind]
+        mesh_name, mesh = self._currentModelMesh()
+        if mesh is None or not getattr(mesh, 'elements', None):
+            QtWidgets.QMessageBox.warning(
+                self, 'Make Nodeset',
+                'There is no mesh to create a nodeset from. Mesh the part first.')
+            print('\n\tThere is no mesh to create a nodeset from. Mesh the part first.')
+            return
+        selected = {
+            'vertices': self.model.selected_vertices,
+            'lines': self.model.selected_lines,
+            'faces': self.model.selected_faces,
+        }[kind]
+        entities = [obj for obj in selected.values() if not isinstance(obj, dict)]
+        if not entities:
+            QtWidgets.QMessageBox.warning(
+                self, 'Make Nodeset',
+                'Select a %s first.' % one)
+            print('\n\tSelect a %s first.' % one)
+            return
+        members = self.model.geometryNodesetMembers(mesh, entities)
+        if not members:
+            QtWidgets.QMessageBox.warning(
+                self, 'Make Nodeset',
+                'No mesh nodes were found on the selected %s.' % many)
+            print('\n\tNo mesh nodes were found on the selected %s.' % many)
+            return
+        next_nodeset = max(self.model.nodesets) + 1 if self.model.nodesets else 1
+        text, ok = QtWidgets.QInputDialog.getText(
+            self, 'Make Nodeset', 'Nodeset number:', text=str(next_nodeset))
+        if not ok:
+            return
+        if not str(text).isdigit():
+            print('\n\t%s is not a valid nodeset number.' % text)
+            return
+        self.model.nodesets[int(text)] = dict(members)
+        noun = one if len(entities) == 1 else many
+        print('\n\tNodeset %d created from %d %s, %d nodes.' % (
+            int(text), len(entities), noun, len(members)))
+        self.refreshMeshTree()
+
+
+    def pairNodesets(self):
+        '''
+        Ask for two nodesets and a tolerance, then create two new
+        nodesets that keep only nodes close to the other set.
+        '''
+        if len(self.model.nodesets) < 2:
+            QtWidgets.QMessageBox.warning(
+                self, 'Pair Nodesets',
+                'Create at least two nodesets before pairing them.')
+            print('\n\tCreate at least two nodesets before pairing them.')
+            return
+        ids = [str(i) for i in sorted(self.model.nodesets)]
+        dlg = {}
+        dlg['inputs'] = {'Tolerance': '0.1'}
+        dlg['choices'] = [['Nodeset 1', 'Nodeset 2'], ids]
+        dlg['current'] = {
+            'Nodeset 1': ids[0],
+            'Nodeset 2': ids[1] if len(ids) > 1 else ids[0],
+        }
+        dlg['checks'] = {'adjust mesh to align nodes': False}
+        dlg['inOrder'] = ['Nodeset 1', 'Nodeset 2', 'Tolerance', 'adjust mesh to align nodes']
+        self.new_pair_nodesets = {}
+        self.selectionWidget = InputDialog(dlg, 'Pair Nodesets', self.new_pair_nodesets)
+        if self.selectionWidget.exec_() != QtWidgets.QDialog.Accepted:
+            return
+        try:
+            nodeset1 = int(self.new_pair_nodesets.get('Nodeset 1', ''))
+            nodeset2 = int(self.new_pair_nodesets.get('Nodeset 2', ''))
+            tolerance = float(self.new_pair_nodesets.get('Tolerance', ''))
+        except (TypeError, ValueError):
+            print('\n\tNodeset numbers must be integers and the tolerance must be a number.')
+            return
+        if nodeset1 not in self.model.nodesets or nodeset2 not in self.model.nodesets:
+            print('\n\tNodeset', nodeset1, 'and/or', nodeset2, 'does not exist.')
+            return
+        if tolerance <= 0.0:
+            print('\n\tThe tolerance must be greater than zero.')
+            return
+        align = bool(self.new_pair_nodesets.get('adjust mesh to align nodes', False))
+        n1 = len(self.model.nodesets[nodeset1])
+        n2 = len(self.model.nodesets[nodeset2])
+        result = self.model.pairNodesets(nodeset1, nodeset2, tolerance, align=align)
+        new_id1 = result['new_id1']
+        new_id2 = result['new_id2']
+        print('\n\tPaired nodesets %d and %d with tolerance %g.' % (nodeset1, nodeset2, tolerance))
+        print('\tNodeset %d: %d of %d nodes from nodeset %d.' % (
+            new_id1, len(self.model.nodesets[new_id1]), n1, nodeset1))
+        print('\tNodeset %d: %d of %d nodes from nodeset %d.' % (
+            new_id2, len(self.model.nodesets[new_id2]), n2, nodeset2))
+        for warning in result.get('warnings') or []:
+            print('\tWarning: %s' % warning)
+        if result.get('warnings'):
+            QtWidgets.QMessageBox.warning(
+                self, 'Pair Nodesets',
+                '\n'.join(result['warnings']))
+        if result.get('quality_failed'):
+            failed = result.get('failed_elements') or []
+            message = 'Pairing of Nodesets failed because elements (%s) failed quality check' % (
+                ', '.join(str(n) for n in failed))
+            print('\t%s' % message)
+            QtWidgets.QMessageBox.warning(self, 'Pair Nodesets', message)
+        elif align and result.get('aligned'):
+            print('\tMoved %d node pairs to their midpoints.' % result.get('moved_pairs', 0))
+        self.refreshMeshTree()
+        self.viewer.update()
+
+
+    def checkElementQuality(self):
+        '''
+        Check typical quality measures of the selected elements
+        and report the result. Failed elements are stored as an
+        elementset, and their nodes as a nodeset.
+        '''
+        mesh_name, mesh = self._currentModelMesh()
+        if mesh is None or not getattr(mesh, 'elements', None):
+            QtWidgets.QMessageBox.warning(
+                self, 'Check Element Quality',
+                'There is no mesh to check.')
+            print('\n\tThere is no mesh to check.')
+            return
+        self.model.checkElementQuality(verbose=True, make_sets=True)
+        self.refreshMeshTree()
 
 
     def createNodeset(self):
@@ -4877,8 +5085,8 @@ is an OpenGL widget running inside this framework.
         if self.viewer.viewSuperelementsOnly:
             cycle = getattr(mesh, 'resonance_cycle', None)
             if cycle:
-                print('\n\tSuperelements only. Cycle at %.4g Hz, %d frames. Press Play.' % (
-                    cycle['frequency'], cycle['n_samples']))
+                print('\n\tSuperelements only. %s, cycle at %.4g Hz, %d frames. Press Play.' % (
+                    levelLabel(cycle.get('level')), cycle['frequency'], cycle['n_samples']))
             else:
                 print('\n\tSuperelements only. No resonance cycle is stored for this mesh.')
         self.viewer.update()
@@ -5032,6 +5240,388 @@ is an OpenGL widget running inside this framework.
         return data if isinstance(data, dict) else None
 
 
+    def _attachPartsToTempMesh(self, source):
+        '''Keep STEP parts on the temporary mesh so the tree can still reach them.'''
+        tmp = self.model.meshes.get('tmpmesh')
+        if tmp is None:
+            return
+        real_name = getattr(self.viewer, 'currentMesh_reset', None)
+        real = self.model.meshes.get(real_name)
+        if real is None:
+            real = source
+        parts = getattr(real, 'parts', None)
+        if parts:
+            tmp.parts = parts
+
+
+    def _partMesh(self):
+        '''The model mesh that owns the STEP parts, not the temporary hide mesh.'''
+        name = self.model.realMeshName()
+        mesh = self.model.meshes.get(name) if name not in (None, 'None') else None
+        if mesh is None or not getattr(mesh, 'parts', None):
+            geom = self._stepGeometry()
+            if geom is not None:
+                name = geom.get('mesh_name')
+                mesh = self.model.meshes.get(name)
+        return name, mesh
+
+
+    def _rebuildPartGeometry(self, mesh_name):
+        '''Redraw STEP geometry, leaving hidden parts out of the main display.'''
+        mesh = self.model.meshes.get(mesh_name)
+        if mesh is None or not getattr(mesh, 'parts', None):
+            return
+        self.viewer.makeCurrent()
+        self.model.rebuildPartGeometryDisplay(mesh_name)
+        geom = self.model.geometry.get(mesh_name)
+        if geom is None:
+            return
+        if (self.viewer.currentGeometry == mesh_name
+                or self.viewer.currentDisplayList.get('geometry') is geom
+                or self.viewer.viewGeometry):
+            self.viewer.currentDisplayList['geometry'] = geom
+            if self.viewer.viewGeometry:
+                self.updateDisplayList(True, False, False)
+
+
+    def _applyPartVisibility(self, mesh_name):
+        '''
+        Show the real mesh with hidden parts' elements left out.
+        Geometry view keeps the current camera and drops those parts
+        from the shaded model. Their outline still draws when selected.
+        '''
+        mesh = self.model.meshes.get(mesh_name)
+        if mesh is None:
+            return
+        hidden = getattr(mesh, 'hidden_parts', None) or set()
+        if hidden:
+            mesh.hidden_parts = {n for n in hidden if n in (mesh.parts or {})}
+        viewing_tmp = (
+            self.viewer.currentMesh == 'tmpmesh'
+            and getattr(self.viewer, 'currentMesh_reset', None) == mesh_name
+        )
+        tmp = self.model.visiblePartMesh(mesh)
+        if tmp is not None:
+            self.viewer.makeCurrent()
+            self.model.buildDisplayList(tmp)
+            self.model.meshes['tmpmesh'] = tmp
+            self.viewer.currentMesh_reset = mesh_name
+            mesh.part_hide_active = True
+            self.viewer.currentMesh = 'tmpmesh'
+            self.viewer.currentDisplayList['mesh'] = tmp
+            if not self.viewer.viewGeometry:
+                self.updateDisplayList(False, True, False)
+        elif viewing_tmp and getattr(mesh, 'part_hide_active', False):
+            mesh.part_hide_active = False
+            self.model.meshes.pop('tmpmesh', None)
+            if hasattr(self.viewer, 'currentMesh_reset'):
+                del self.viewer.currentMesh_reset
+            self.viewer.makeCurrent()
+            if not hasattr(mesh, 'displayLists') or mesh.displayLists is None:
+                mesh.displayLists = {'solutions': {}}
+            mesh.external = {}
+            if mesh.elements:
+                self.model.externalNodes(mesh)
+            self.model.buildDisplayList(mesh)
+            self.viewer.currentMesh = mesh_name
+            self.viewer.currentDisplayList['mesh'] = mesh
+            if not self.viewer.viewGeometry:
+                self.updateDisplayList(False, True, False)
+        self._rebuildPartGeometry(mesh_name)
+
+
+    def highlightPart(self, name):
+        '''Draw the part outline in red over the current 3D view.'''
+        mesh_name, mesh = self._partMesh()
+        if mesh is None:
+            print('\n\tNo mesh currently selected.')
+            return
+        part = (getattr(mesh, 'parts', None) or {}).get(name)
+        if part is None:
+            print('\n\tPart %s was not found.' % name)
+            return
+        self.viewer.highlighted_superelement = None
+        self.model.nodesSelected = False
+        self.model.elementsSelected = False
+        self.model.linesSelected = False
+        self.model.facesSelected = False
+        self.model.verticesSelected = False
+        self.model.selected_nodes.clear()
+        self.model.selected_elements.clear()
+        self.model.selected_lines.clear()
+        self.model.selected_faces.clear()
+        self.model.selected_vertices.clear()
+        self.model.selected_volumes.clear()
+        self.model.selected_volumes[name] = part
+        self.model.volumesSelected = True
+        self.viewer.makeCurrent()
+        geom = self.model.geometry.get(mesh_name)
+        if geom is None or not geom.get('is_parts'):
+            self.model.rebuildPartGeometryDisplay(mesh_name)
+            geom = self.model.geometry.get(mesh_name)
+        if geom is None:
+            print('\n\tPart %s has no geometry to highlight.' % name)
+            return
+        self.viewer.currentDisplayList['geometry'] = geom
+        self.model.selectedGeometryDisplay(geom)
+        self.viewer.update()
+        print('\n\tPart %s highlighted.' % name)
+
+
+    def hidePart(self, name):
+        '''Hide one part's elements and its shaded geometry.'''
+        mesh_name, mesh = self._partMesh()
+        if mesh is None or name not in (getattr(mesh, 'parts', None) or {}):
+            print('\n\tPart %s was not found.' % name)
+            return
+        if not getattr(mesh, 'hidden_parts', None):
+            mesh.hidden_parts = set()
+        mesh.hidden_parts.add(name)
+        if name in self.model.selected_volumes:
+            self.model.selected_volumes.pop(name, None)
+            if not self.model.selected_volumes:
+                self.model.volumesSelected = False
+        self._applyPartVisibility(mesh_name)
+        self.refreshMeshTree()
+        self.viewer.update()
+        print('\n\tPart %s hidden.' % name)
+
+
+    def showPart(self, name):
+        '''Show one part again. Other hidden parts stay hidden.'''
+        mesh_name, mesh = self._partMesh()
+        if mesh is None or name not in (getattr(mesh, 'parts', None) or {}):
+            print('\n\tPart %s was not found.' % name)
+            return
+        hidden = getattr(mesh, 'hidden_parts', None)
+        if hidden:
+            hidden.discard(name)
+        self._applyPartVisibility(mesh_name)
+        self.highlightPart(name)
+        self.refreshMeshTree()
+        print('\n\tPart %s shown.' % name)
+
+
+    def renameNodeset(self, name):
+        '''Give a nodeset an optional name. The default name is empty.'''
+        try:
+            ns_id = int(name)
+        except (TypeError, ValueError):
+            print('\n\tNodeset', name, 'was not found.')
+            return
+        if ns_id not in self.model.nodesets:
+            print('\n\tNodeset', ns_id, 'was not found.')
+            return
+        current = self.model.nodesetName(ns_id)
+        text, ok = QtWidgets.QInputDialog.getText(
+            self, 'Rename Nodeset', 'Nodeset name:', QtWidgets.QLineEdit.Normal, current)
+        if not ok:
+            return
+        new_name = str(text).strip()
+        self.model.renameNodeset(ns_id, new_name)
+        self.refreshMeshTree()
+        if new_name:
+            print('\n\tNodeset %d named "%s".' % (ns_id, new_name))
+        else:
+            print('\n\tNodeset %d name cleared.' % ns_id)
+
+
+    def renameElementset(self, name):
+        '''Give an elementset an optional name. The default name is empty.'''
+        try:
+            es_id = int(name)
+        except (TypeError, ValueError):
+            print('\n\tElementset', name, 'was not found.')
+            return
+        if es_id not in self.model.elementsets:
+            print('\n\tElementset', es_id, 'was not found.')
+            return
+        current = self.model.elementsetName(es_id)
+        text, ok = QtWidgets.QInputDialog.getText(
+            self, 'Rename Elementset', 'Elementset name:', QtWidgets.QLineEdit.Normal, current)
+        if not ok:
+            return
+        new_name = str(text).strip()
+        self.model.renameElementset(es_id, new_name)
+        self.refreshMeshTree()
+        if new_name:
+            print('\n\tElementset %d named "%s".' % (es_id, new_name))
+        else:
+            print('\n\tElementset %d name cleared.' % es_id)
+
+
+    def _partColorIcon(self, color_name):
+        '''Small colour rectangle for the part Edit colour list.'''
+        rgb = cssColorRGB(color_name) or (0.5, 0.5, 0.5)
+        pix = QtGui.QPixmap(28, 14)
+        pix.fill(QtGui.QColor.fromRgbF(rgb[0], rgb[1], rgb[2]))
+        return QtGui.QIcon(pix)
+
+    def editPart(self, name):
+        '''Edit a part name and colour. Mesh view uses the same colour.'''
+        mesh_name, mesh = self._partMesh()
+        if mesh is None or name not in (getattr(mesh, 'parts', None) or {}):
+            print('\n\tPart %s was not found.' % name)
+            return
+        part = mesh.parts[name]
+        index = list(mesh.parts).index(name)
+        ensurePartColor(part, index)
+
+        dialog = QtWidgets.QDialog(self)
+        dialog.setWindowTitle('Edit Part')
+        layout = QtWidgets.QVBoxLayout(dialog)
+        form = QtWidgets.QFormLayout()
+        name_edit = QtWidgets.QLineEdit(name)
+        color_box = QtWidgets.QComboBox()
+        color_box.setIconSize(QtCore.QSize(28, 14))
+        color_box.setMaxVisibleItems(24)
+        current_color = getattr(part, 'color_name', '') or ''
+        names = cssColorNames()
+        for color_name in names:
+            color_box.addItem(self._partColorIcon(color_name), color_name, color_name)
+        if current_color not in names and getattr(part, 'color', None):
+            current_color = closestCssColor(part.color)
+        if current_color in names:
+            color_box.setCurrentIndex(names.index(current_color))
+        form.addRow('Name', name_edit)
+        form.addRow('Color', color_box)
+        layout.addLayout(form)
+        buttons = QtWidgets.QDialogButtonBox(
+            QtWidgets.QDialogButtonBox.Ok | QtWidgets.QDialogButtonBox.Cancel)
+        buttons.accepted.connect(dialog.accept)
+        buttons.rejected.connect(dialog.reject)
+        layout.addWidget(buttons)
+        if dialog.exec_() != QtWidgets.QDialog.Accepted:
+            return
+
+        new_name = str(name_edit.text()).strip()
+        new_color = str(color_box.currentData() or color_box.currentText())
+        if not new_name:
+            QtWidgets.QMessageBox.warning(self, 'Edit Part', 'The part name cannot be empty.')
+            return
+        if new_name != name and new_name in mesh.parts:
+            QtWidgets.QMessageBox.warning(
+                self, 'Edit Part',
+                'A part named "%s" already exists.' % new_name)
+            return
+        if new_name != name:
+            if not self.model.renamePart(mesh_name, name, new_name):
+                print('\n\tCould not rename part %s.' % name)
+                return
+            name = new_name
+        if not self.model.setPartColor(mesh_name, name, new_color):
+            print('\n\tCould not set the colour of part %s.' % name)
+            return
+
+        self.viewer.makeCurrent()
+        mesh = self.model.meshes[mesh_name]
+        if mesh.elements:
+            mesh.external = {}
+            self.model.externalNodes(mesh)
+            self.model.buildDisplayList(mesh)
+            if self.viewer.currentMesh == mesh_name:
+                self.viewer.currentDisplayList['mesh'] = mesh
+            elif (self.viewer.currentMesh == 'tmpmesh'
+                  and getattr(self.viewer, 'currentMesh_reset', None) == mesh_name):
+                self._applyPartVisibility(mesh_name)
+        self._rebuildPartGeometry(mesh_name)
+        self.highlightPart(name)
+        self.refreshMeshTree()
+        if not self.viewer.viewGeometry:
+            self.updateDisplayList(False, True, False)
+        self.viewer.update()
+        print('\n\tPart %s updated. Color %s.' % (name, new_color))
+
+    def renamePart(self, name):
+        '''Ask for a new part name and keep geometry, mesh and tree in step.'''
+        self.editPart(name)
+
+
+    def meshPartFromTree(self, name):
+        '''Mesh this part with the Mesh Geometry dialog.'''
+        mesh_name, mesh = self._partMesh()
+        if mesh is None or name not in (getattr(mesh, 'parts', None) or {}):
+            print('\n\tPart %s was not found.' % name)
+            return
+        part = mesh.parts[name]
+        self.model.selected_lines.clear()
+        self.model.selected_faces.clear()
+        self.model.selected_vertices.clear()
+        self.model.linesSelected = False
+        self.model.facesSelected = False
+        self.model.verticesSelected = False
+        self.model.selected_volumes.clear()
+        self.model.selected_volumes[name] = part
+        self.model.volumesSelected = True
+        self.meshGeometry()
+        self._applyPartVisibility(mesh_name)
+        self.highlightPart(name)
+        self.refreshMeshTree()
+
+
+    def deletePart(self, name):
+        '''Delete a part, its elements, and nodes that no other part uses.'''
+        mesh_name, mesh = self._partMesh()
+        if mesh is None or name not in (getattr(mesh, 'parts', None) or {}):
+            print('\n\tPart %s was not found.' % name)
+            return
+        confirm = QtWidgets.QMessageBox.question(
+            self, 'Delete',
+            'Delete part "%s"?' % name,
+            QtWidgets.QMessageBox.Yes | QtWidgets.QMessageBox.No,
+            QtWidgets.QMessageBox.No)
+        if confirm != QtWidgets.QMessageBox.Yes:
+            return
+        self.viewer.makeCurrent()
+        removed = self.model.deletePart(mesh_name, name)
+        if removed is None:
+            print('\n\tPart %s was not found.' % name)
+            return
+        mesh = self.model.meshes[mesh_name]
+        if not hasattr(mesh, 'displayLists') or mesh.displayLists is None:
+            mesh.displayLists = {'solutions': {}}
+        mesh.external = {}
+        if mesh.elements:
+            self.model.externalNodes(mesh)
+        if mesh.nodes:
+            self.model.updateMeshViewBounds(mesh)
+        self.model.buildDisplayList(mesh)
+        if not mesh.parts:
+            self.model.geometry.pop(mesh_name, None)
+            if self.viewer.currentGeometry == mesh_name:
+                self.viewer.currentDisplayList['geometry'] = None
+        self._applyPartVisibility(mesh_name)
+        if self.viewer.currentMesh == mesh_name:
+            self.viewer.currentDisplayList['mesh'] = mesh
+            if not self.viewer.viewGeometry:
+                self.updateDisplayList(False, True, False)
+        self.model.elementsSelected = False
+        self.model.selected_elements.clear()
+        self.refreshMeshTree()
+        self.viewer.update()
+        print('\n\tDeleted part %s.' % name)
+
+
+    def _partContextMenu(self, pos, name):
+        menu = QtWidgets.QMenu(self)
+        hide_act = menu.addAction('Hide')
+        show_act = menu.addAction('Show')
+        edit_act = menu.addAction('Edit')
+        mesh_act = menu.addAction('Mesh')
+        delete_act = menu.addAction('Delete')
+        chosen = menu.exec_(self.meshTree.viewport().mapToGlobal(pos))
+        if chosen is hide_act:
+            self.hidePart(name)
+        elif chosen is show_act:
+            self.showPart(name)
+        elif chosen is edit_act:
+            self.editPart(name)
+        elif chosen is mesh_act:
+            self.meshPartFromTree(name)
+        elif chosen is delete_act:
+            self.deletePart(name)
+
+
     def meshTreeContextMenu(self, pos):
         '''Right-click Edit / Delete using the same paths as the toolbar buttons.'''
         item = self.meshTree.itemAt(pos)
@@ -5042,14 +5632,20 @@ is an OpenGL widget running inside this framework.
         name = meta.get('name')
         editable = meta.get('editable')
         deletable = meta.get('deletable')
+        if kind == 'Part':
+            self._partContextMenu(pos, name)
+            return
         if not kind or (not editable and not deletable):
             return
 
         menu = QtWidgets.QMenu(self)
         edit_act = None
+        rename_act = None
         delete_act = None
         if editable:
             edit_act = menu.addAction('Edit...')
+        if kind in ('Nodeset', 'Elementset'):
+            rename_act = menu.addAction('Rename')
         if deletable:
             delete_act = menu.addAction('Delete...')
         chosen = menu.exec_(self.meshTree.viewport().mapToGlobal(pos))
@@ -5057,6 +5653,11 @@ is an OpenGL widget running inside this framework.
             return
         if chosen is edit_act:
             self.openEditDetail(kind, name)
+        elif chosen is rename_act:
+            if kind == 'Nodeset':
+                self.renameNodeset(name)
+            else:
+                self.renameElementset(name)
         elif chosen is delete_act:
             confirm = QtWidgets.QMessageBox.question(
                 self, 'Delete',
@@ -5071,6 +5672,9 @@ is an OpenGL widget running inside this framework.
     def meshTreeItemClicked(self, item, column):
         '''Click a results subresult leaf to plot it (same as Current Result...).'''
         meta = self.meshTreeItemMeta(item)
+        if meta is not None and meta.get('kind') == 'Part':
+            self.highlightPart(meta.get('name'))
+            return
         if meta is not None and meta.get('kind') == 'Superelement':
             self.highlightSuperelement(meta.get('name'))
             return
@@ -5296,6 +5900,9 @@ is an OpenGL widget running inside this framework.
                 if n_el:
                     label += ', %d elements' % n_el
                 label += ']'
+                real_mesh = self.model.meshes.get(self.model.realMeshName(), mesh)
+                if pname in (getattr(real_mesh, 'hidden_parts', None) or ()):
+                    label += '  [hidden]'
                 self.meshTreeItem(parts_item, label, kind='Part', name=pname, part=pname)
 
         if len(mesh.nodes) != 0:
@@ -5311,8 +5918,12 @@ is an OpenGL widget running inside this framework.
         else:
             for ns_id in sorted(self.model.nodesets.keys()):
                 n_count = len(self.model.nodesets[ns_id])
+                ns_name = self.model.nodesetName(ns_id)
+                label = 'Nodeset %d  [%d nodes]' % (ns_id, n_count)
+                if ns_name:
+                    label = 'Nodeset %d  %s  [%d nodes]' % (ns_id, ns_name, n_count)
                 self.meshTreeItem(
-                    sets_item, 'Nodeset %d  [%d nodes]' % (ns_id, n_count),
+                    sets_item, label,
                     kind='Nodeset', name=str(ns_id), editable=True, deletable=True)
 
         if len(mesh.elements) != 0:
@@ -5328,8 +5939,12 @@ is an OpenGL widget running inside this framework.
         else:
             for es_id in sorted(self.model.elementsets.keys()):
                 e_count = len(self.model.elementsets[es_id])
+                es_name = self.model.elementsetName(es_id)
+                label = 'Elementset %d  [%d elements]' % (es_id, e_count)
+                if es_name:
+                    label = 'Elementset %d  %s  [%d elements]' % (es_id, es_name, e_count)
                 self.meshTreeItem(
-                    esets_item, 'Elementset %d  [%d elements]' % (es_id, e_count),
+                    esets_item, label,
                     kind='Elementset', name=str(es_id), editable=True, deletable=True)
 
         se_item = self.meshTreeItem(elms_item, 'Superelements')
@@ -5567,24 +6182,29 @@ is an OpenGL widget running inside this framework.
                             leaf.setSelected(True)
                             self.meshTree.scrollToItem(leaf)
 
-        cycles = getattr(sol_obj, 'resonance_cycles', None) or []
-        if not cycles and getattr(sol_obj, 'resonance_cycle', None):
-            cycles = [sol_obj.resonance_cycle]
-        if not cycles:
-            cycles = getattr(getattr(sol_obj, 'mesh', None), 'resonance_cycles', None) or []
-        if cycles:
+        groups = animationGroups(sol_obj)
+        if groups:
             anim_item = self.meshTreeItem(sol_item, 'Animations')
             anim_item.setExpanded(True)
-            for cyc in cycles:
-                label = '%.6g Hz' % float(cyc['frequency'])
-                leaf = self.meshTreeItem(
-                    anim_item, label,
-                    kind='ResultSubresult', name=label,
-                    solution=sol_name, result='animation', subresult=label,
-                    component='%.6g' % float(cyc['frequency']))
-                if (sol_name == cur_sol and cur_res == 'animation' and cur_sub == label):
-                    leaf.setSelected(True)
-                    self.meshTree.scrollToItem(leaf)
+            cur_level = cur_part if cur_res == 'animation' else None
+            for level_label, cycles in groups:
+                level_item = self.meshTreeItem(anim_item, level_label)
+                level_item.setExpanded(True)
+                if not cycles:
+                    self.meshTreeItem(level_item, '(none)')
+                    continue
+                for cyc in cycles:
+                    label = '%.6g Hz' % float(cyc['frequency'])
+                    leaf = self.meshTreeItem(
+                        level_item, label,
+                        kind='ResultSubresult', name=label,
+                        solution=sol_name, result='animation', subresult=label,
+                        component='%.6g' % float(cyc['frequency']),
+                        part=level_label)
+                    if (sol_name == cur_sol and cur_res == 'animation'
+                            and cur_sub == label and cur_level == level_label):
+                        leaf.setSelected(True)
+                        self.meshTree.scrollToItem(leaf)
 
     def setScaleFactor(self):
         text, ok = QtWidgets.QInputDialog.getText(self, 'New scale factor', 'Scale factor:')
@@ -5701,7 +6321,8 @@ is an OpenGL widget running inside this framework.
         if self.viewer.viewSuperelementsOnly:
             mesh = self.viewer.currentDisplayList.get('mesh')
             cycle = getattr(mesh, 'resonance_cycle', None) if mesh not in (None, 'None') else None
-            if not cycle or not cycle.get('samples'):
+            samples = None if not cycle else cycle.get('samples')
+            if samples is None or len(samples) == 0:
                 print('\n\tNo resonance cycle is stored for these superelements.')
                 self.viewer.viewAnimate = False
                 self.viewer.update()

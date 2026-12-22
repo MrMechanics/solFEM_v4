@@ -19,7 +19,7 @@
 
 # Number of cores for MKL/PARDISO and for thread-pool assembly/recovery.
 # Change this integer as you wish.
-N_THREADS = 16
+N_THREADS = 4
 
 import os
 _n_threads = max(1, int(N_THREADS))

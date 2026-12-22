@@ -39,8 +39,11 @@ from quaternion import *
 from contourplot import *
 from beamdisplay import *
 from converter import *
-from parts import import_step_file_as_parts, seed_line
-from gmshmesh import mesh_part_with_gmsh
+from parts import import_step_file_as_parts, seed_line, ensurePartColor
+from gmshmesh import (
+    mesh_part_with_gmsh, geometry_pick_tolerance, nodes_on_face,
+    nodes_on_line, nodes_on_vertex,
+)
 
 try:
     from OpenGL.GL import *
@@ -68,6 +71,8 @@ or .sol-files.
         
         self.nodesets = {}
         self.elementsets = {}
+        self.nodeset_names = {}
+        self.elementset_names = {}
         # N-mm-tonne-s: E in N/mm^2 (MPa), density in tonne/mm^3.
         # Use gravity acceleration 9810 mm/s^2 so body forces stay in N.
         self.materials = {'aluminum':        {'Elasticity': 69000.,  'Poisson ratio': 0.33, 'Density': 2.70e-9},
@@ -160,6 +165,8 @@ or .sol-files.
 
         self.nodesets.clear()
         self.elementsets.clear()
+        self.nodeset_names.clear()
+        self.elementset_names.clear()
         self.geometry.clear()
         self.results.clear()
         self.meshes.clear()
@@ -246,10 +253,14 @@ or .sol-files.
             self.gui.viewer.update()
             
         elif self.gui.new_deletion['Delete...'] == 'Nodeset':
-            del self.nodesets[int(self.gui.new_deletion['---'])]
+            ns_id = int(self.gui.new_deletion['---'])
+            del self.nodesets[ns_id]
+            self.nodeset_names.pop(ns_id, None)
             print('\n\tDeleting nodeset', self.gui.new_deletion['---'])
         elif self.gui.new_deletion['Delete...'] == 'Elementset':
-            del self.elementsets[int(self.gui.new_deletion['---'])]
+            es_id = int(self.gui.new_deletion['---'])
+            del self.elementsets[es_id]
+            self.elementset_names.pop(es_id, None)
             print('\n\tDeleting elementset', self.gui.new_deletion['---'])
         elif self.gui.new_deletion['Delete...'] == 'Superelement':
             sid = int(self.gui.new_deletion['---'])
@@ -539,6 +550,7 @@ or .sol-files.
                 return
             self.nodesets[new_id] = membership
             del self.nodesets[old_id]
+            self.nodeset_names[new_id] = self.nodeset_names.pop(old_id, '')
             for mesh in self.meshes.values():
                 if hasattr(mesh, 'nodesets') and old_id in mesh.nodesets:
                     mesh.nodesets[new_id] = list(membership.keys())
@@ -575,6 +587,7 @@ or .sol-files.
                 return
             self.elementsets[new_id] = membership
             del self.elementsets[old_id]
+            self.elementset_names[new_id] = self.elementset_names.pop(old_id, '')
             for mesh in self.meshes.values():
                 if hasattr(mesh, 'elementsets') and old_id in mesh.elementsets:
                     mesh.elementsets[new_id] = list(membership.keys())
@@ -891,6 +904,28 @@ or .sol-files.
         source = getattr(self.meshes[real], 'superelements', None) or {}
         self.meshes['tmpmesh'].superelements = dict(source)
 
+
+    def nodesetName(self, ns_id):
+        '''Optional display name for a nodeset. Default is an empty string.'''
+        return str(self.nodeset_names.get(int(ns_id), '') or '')
+
+    def elementsetName(self, es_id):
+        '''Optional display name for an elementset. Default is an empty string.'''
+        return str(self.elementset_names.get(int(es_id), '') or '')
+
+    def renameNodeset(self, ns_id, name):
+        ns_id = int(ns_id)
+        if ns_id not in self.nodesets:
+            return False
+        self.nodeset_names[ns_id] = '' if name is None else str(name)
+        return True
+
+    def renameElementset(self, es_id, name):
+        es_id = int(es_id)
+        if es_id not in self.elementsets:
+            return False
+        self.elementset_names[es_id] = '' if name is None else str(name)
+        return True
 
     def _nodesetIds(self, ns):
         group = self.nodesets.get(ns)
@@ -2413,6 +2448,7 @@ or .sol-files.
                     i += 1
                 part.name = '%s-%d' % (base, i)
             mesh.parts[part.name] = part
+            ensurePartColor(part, len(mesh.parts) - 1)
             print('\tPart %s: %d faces, %d lines, %d vertices' % (
                 part.name, len(part.faces), len(part.lines), len(part.vertices)))
         self.rebuildPartGeometryDisplay(mesh_name)
@@ -2488,19 +2524,14 @@ or .sol-files.
             mesh.viewScope = view
             mesh.viewRadius = geom['viewRadius']
 
-        colors = (
-            (0.55, 0.62, 0.56),
-            (0.66, 0.58, 0.46),
-            (0.50, 0.60, 0.68),
-            (0.68, 0.54, 0.52),
-            (0.58, 0.64, 0.48),
-            (0.60, 0.54, 0.68),
-        )
+        hidden = set(getattr(mesh, 'hidden_parts', None) or ())
         geom['displayLists']['shaded'] = glGenLists(1)
         glNewList(geom['displayLists']['shaded'], GL_COMPILE)
         glDisable(GL_CULL_FACE)
         for index, (pname, part) in enumerate(part_list):
-            rgb = colors[index % len(colors)]
+            if pname in hidden:
+                continue
+            rgb = ensurePartColor(part, index)
             for face in part.faces.values():
                 nodes = (face.g_mesh or {}).get('nodes') or {}
                 tris = (face.g_mesh or {}).get('elements') or {}
@@ -2524,7 +2555,9 @@ or .sol-files.
         glNewList(geom['displayLists']['wireframe'], GL_COMPILE)
         glLineWidth(2.0)
         glColor3f(0.12, 0.16, 0.12)
-        for part in parts.values():
+        for pname, part in parts.items():
+            if pname in hidden:
+                continue
             for line in part.lines.values():
                 if len(line.points) < 2:
                     continue
@@ -2539,7 +2572,9 @@ or .sol-files.
         glPointSize(5.0)
         glBegin(GL_POINTS)
         glColor3f(0.15, 0.55, 0.25)
-        for part in parts.values():
+        for pname, part in parts.items():
+            if pname in hidden:
+                continue
             for line in part.lines.values():
                 for seed in line.seeds:
                     glVertex3f(seed[0], seed[1], seed[2])
@@ -2604,7 +2639,7 @@ or .sol-files.
 
     def partsToMesh(self):
         '''Part names the Mesh Geometry dialog should mesh.'''
-        mesh_name = self.gui.viewer.currentMesh
+        mesh_name = self.realMeshName()
         mesh = self.meshes.get(mesh_name) if mesh_name not in (None, 'None') else None
         if mesh is None or not getattr(mesh, 'parts', None):
             geom = self.geometry.get(self.gui.viewer.currentGeometry)
@@ -2650,8 +2685,12 @@ or .sol-files.
                 print('\n\tMeshing %s failed: %s' % (name, exc))
                 continue
             done.append(name)
+            n_geom = tuple(
+                sum(1 for obj in group.values() if getattr(obj, 'node_ids', None))
+                for group in (part.vertices, part.lines, part.faces))
             print('\t%s attached to %s: %d nodes, %d %s elements, elementset %s.' % (
                 name, mesh_name, n_nodes, n_elems, element_type, eset))
+            print('\t  Mesh nodes recorded on %d vertices, %d lines, %d faces.' % n_geom)
         if not done:
             if errors:
                 raise errors[0][1]
@@ -2659,6 +2698,9 @@ or .sol-files.
         self.updateMeshViewBounds(mesh)
         if not hasattr(mesh, 'displayLists') or mesh.displayLists is None:
             mesh.displayLists = {'solutions': {}}
+        # Same skin as an imported mesh: only faces that belong to one element.
+        mesh.external = {}
+        self.externalNodes(mesh)
         self.buildDisplayList(mesh)
         self.gui.viewer.currentMesh = mesh_name
         self.gui.new_mesh_view = {'Mesh': mesh_name}
@@ -2696,6 +2738,7 @@ or .sol-files.
             mesh.nodes[next_node] = node
             part.node_ids.add(next_node)
             next_node += 1
+        self._commitGeometryNodeIds(part)
         for old_id in list(part_mesh.elements.keys()):
             element = part_mesh.elements[old_id]
             element.number = next_elem
@@ -2714,6 +2757,738 @@ or .sol-files.
             mesh.elementsets = {}
         mesh.elementsets[eset] = self.elementsets[eset]
         return len(part.node_ids), len(part.element_ids), eset
+
+
+    def _commitGeometryNodeIds(self, part):
+        '''Store the renumbered mesh node ids on the part's geometry.'''
+        for group in (part.vertices, part.lines, part.faces):
+            for obj in group.values():
+                pending = getattr(obj, '_mesh_nodes', None)
+                if pending is None:
+                    continue
+                obj.node_ids = {int(node.number) for node in pending}
+                del obj._mesh_nodes
+
+
+    def partElementColors(self, mesh):
+        '''Map element id to the RGB colour of the STEP part that owns it.'''
+        colors = {}
+        parts = getattr(mesh, 'parts', None) or {}
+        for index, part in enumerate(parts.values()):
+            rgb = ensurePartColor(part, index)
+            for eid in getattr(part, 'element_ids', None) or ():
+                colors[int(eid)] = rgb
+        return colors
+
+    def setPartColor(self, mesh_name, part_name, color_name):
+        '''Store a matplotlib CSS colour on a STEP part.'''
+        mesh = self.meshes.get(mesh_name)
+        part = (getattr(mesh, 'parts', None) or {}).get(part_name) if mesh is not None else None
+        if part is None:
+            return False
+        from parts import cssColorRGB
+        rgb = cssColorRGB(color_name)
+        if rgb is None:
+            return False
+        part.color_name = str(color_name)
+        part.color = rgb
+        return True
+
+    def renamePart(self, mesh_name, old_name, new_name):
+        '''Rename a STEP part. Geometry display lists are rebuilt by the caller.'''
+        mesh = self.meshes.get(mesh_name)
+        if mesh is None or old_name not in (getattr(mesh, 'parts', None) or {}):
+            return False
+        if new_name in mesh.parts:
+            return False
+        part = mesh.parts.pop(old_name)
+        part.name = new_name
+        mesh.parts[new_name] = part
+        hidden = getattr(mesh, 'hidden_parts', None)
+        if hidden and old_name in hidden:
+            hidden.remove(old_name)
+            hidden.add(new_name)
+        if old_name in self.selected_volumes:
+            self.selected_volumes[new_name] = self.selected_volumes.pop(old_name)
+        return True
+
+
+    def deletePart(self, mesh_name, name):
+        '''
+        Remove a STEP part, its elements, and nodes that no remaining
+        element uses. Returns the removed part, or None.
+        '''
+        mesh = self.meshes.get(mesh_name)
+        if mesh is None:
+            return None
+        part = (getattr(mesh, 'parts', None) or {}).get(name)
+        if part is None:
+            return None
+        old_elements = set(getattr(part, 'element_ids', None) or [])
+        old_nodes = set(getattr(part, 'node_ids', None) or [])
+        for eid in old_elements:
+            mesh.elements.pop(eid, None)
+        removed_nodes = set()
+        for nid in old_nodes:
+            node = mesh.nodes.get(nid)
+            if node is None:
+                continue
+            used = False
+            for element in mesh.elements.values():
+                for attached in element.nodes:
+                    if attached is node or getattr(attached, 'number', None) == nid:
+                        used = True
+                        break
+                if used:
+                    break
+            if not used:
+                mesh.nodes.pop(nid, None)
+                removed_nodes.add(nid)
+        for group in self.elementsets.values():
+            if isinstance(group, dict):
+                for eid in old_elements:
+                    group.pop(eid, None)
+        eset = getattr(part, 'elementset_id', None)
+        group = self.elementsets.get(eset)
+        if isinstance(group, dict) and not group:
+            del self.elementsets[eset]
+            self.elementset_names.pop(eset, None)
+        mesh_sets = getattr(mesh, 'elementsets', None) or {}
+        mesh_group = mesh_sets.get(eset)
+        if isinstance(mesh_group, dict):
+            for eid in old_elements:
+                mesh_group.pop(eid, None)
+            if not mesh_group and eset in mesh_sets:
+                del mesh.elementsets[eset]
+        elif eset in mesh_sets:
+            del mesh.elementsets[eset]
+        for group in self.nodesets.values():
+            if isinstance(group, dict):
+                for nid in removed_nodes:
+                    group.pop(nid, None)
+        mesh.parts.pop(name, None)
+        hidden = getattr(mesh, 'hidden_parts', None)
+        if hidden:
+            hidden.discard(name)
+        self.selected_volumes.pop(name, None)
+        if name in self.selected_elements or old_elements.intersection(self.selected_elements):
+            for eid in old_elements:
+                self.selected_elements.pop(eid, None)
+        if not self.selected_volumes:
+            self.volumesSelected = False
+        return part
+
+
+    def visiblePartMesh(self, mesh):
+        '''
+        A view mesh with the elements of hidden parts left out.
+        Returns None when no meshed part is hidden. Element objects
+        are shared with the real mesh.
+        '''
+        hidden_ids = set()
+        parts = getattr(mesh, 'parts', None) or {}
+        for pname in getattr(mesh, 'hidden_parts', None) or ():
+            part = parts.get(pname)
+            if part is None:
+                continue
+            hidden_ids.update(getattr(part, 'element_ids', None) or ())
+        if not hidden_ids:
+            return None
+        nodes = {}
+        elements = {}
+        for eid, element in mesh.elements.items():
+            if eid in hidden_ids:
+                continue
+            elements[eid] = element
+            for node in element.nodes:
+                if node.number not in nodes:
+                    nodes[node.number] = node
+        tmp = Mesh(nodes, elements)
+        self.checkForSection(tmp)
+        if hasattr(mesh, 'is3D'):
+            tmp.is3D = True
+        tmp.superelements = dict(getattr(mesh, 'superelements', {}) or {})
+        tmp.solutions = mesh.solutions
+        tmp.viewScope = getattr(mesh, 'viewScope', {'max': [1., 1., 1.], 'min': [-1., -1., -1.]})
+        tmp.viewRadius = getattr(mesh, 'viewRadius', 2.)
+        tmp.displayLists = {'solutions': {}}
+        tmp.parts = mesh.parts
+        return tmp
+
+
+    def _part_for_geometry(self, mesh, obj):
+        for part in (getattr(mesh, 'parts', None) or {}).values():
+            if obj in part.faces.values() or obj in part.lines.values() or obj in part.vertices.values():
+                return part
+        return None
+
+    def _nodes_for_geometry(self, mesh, obj):
+        part = self._part_for_geometry(mesh, obj)
+        if part is not None and part.node_ids:
+            return [mesh.nodes[nid] for nid in part.node_ids if nid in mesh.nodes]
+        return list(mesh.nodes.values())
+
+    def _recover_geometry_nodes(self, mesh, obj):
+        '''Find mesh nodes on a vertex, line or face when meshing did not record them.'''
+        nodes = self._nodes_for_geometry(mesh, obj)
+        if not nodes:
+            return []
+        points = []
+        for node in nodes:
+            points.append((node.coord[0][0], node.coord[1][0], node.coord[2][0]))
+        tol = geometry_pick_tolerance(points)
+        if hasattr(obj, 'g_mesh'):
+            return nodes_on_face(obj, nodes, tol)
+        if hasattr(obj, 'points') and hasattr(obj, 'seeds'):
+            return nodes_on_line(obj, nodes, tol)
+        if hasattr(obj, 'point'):
+            return nodes_on_vertex(obj, nodes, tol)
+        return []
+
+    def _nodesetPoints(self, nodeset_id):
+        '''Node ids, node objects and xyz rows for one nodeset.'''
+        group = self.nodesets.get(nodeset_id)
+        mesh = None
+        name = self.realMeshName()
+        if name in self.meshes:
+            mesh = self.meshes[name]
+        ids = []
+        nodes = []
+        xyz = []
+        if isinstance(group, dict):
+            items = group.items()
+        elif group is None:
+            items = []
+        else:
+            items = [(nid, None) for nid in group]
+        for nid, member in items:
+            nid = int(nid)
+            node = member if hasattr(member, 'coord') else None
+            if node is None and mesh is not None:
+                node = mesh.nodes.get(nid)
+            if node is None:
+                continue
+            ids.append(nid)
+            nodes.append(node)
+            xyz.append((
+                float(node.coord[0][0]),
+                float(node.coord[1][0]),
+                float(node.coord[2][0]),
+            ))
+        if not xyz:
+            return ids, nodes, np.zeros((0, 3))
+        return ids, nodes, np.asarray(xyz, dtype=float)
+
+    def _nodesNearOtherSet(self, src_id, other_id, tolerance):
+        '''Nodes of src_id that lie closer than tolerance to any node of other_id.'''
+        src_ids, src_nodes, src_xyz = self._nodesetPoints(src_id)
+        _other_ids, _other_nodes, other_xyz = self._nodesetPoints(other_id)
+        kept = {}
+        if len(src_xyz) == 0 or len(other_xyz) == 0 or tolerance <= 0.0:
+            return kept
+        tree = cKDTree(other_xyz)
+        if src_id == other_id:
+            if len(src_xyz) < 2:
+                return kept
+            dist, _idx = tree.query(src_xyz, k=2)
+            nearest = dist[:, 1]
+        else:
+            nearest, _idx = tree.query(src_xyz, k=1)
+        for nid, node, dist in zip(src_ids, src_nodes, nearest):
+            if float(dist) < float(tolerance):
+                kept[nid] = node
+        return kept
+
+    def _nodeXYZ(self, node):
+        return np.array([
+            float(node.coord[0][0]),
+            float(node.coord[1][0]),
+            float(node.coord[2][0]),
+        ], dtype=float)
+
+    def _pairMesh(self):
+        name = self.realMeshName()
+        if name in self.meshes:
+            return self.meshes[name]
+        return None
+
+    def _elementCorners(self, elm):
+        etype = getattr(elm, 'type', '')
+        nodes = list(getattr(elm, 'nodes', []) or [])
+        counts = {
+            'TET4N': 4, 'TET10N': 4,
+            'HEX8N': 8, 'HEX20N': 8,
+            'TRI3N': 3, 'TRI6N': 3,
+            'QUAD4N': 4, 'QUAD8N': 4,
+            'SHELL3N': 3, 'SHELL6N': 3,
+            'SHELL4N': 4, 'SHELL8N': 4,
+            'ROD2N': 2, 'ROD2N2D': 2,
+            'BEAM2N': 2, 'BEAM2N2D': 2,
+        }
+        n = counts.get(etype, len(nodes))
+        return nodes[:n]
+
+    def _edgeLengths(self, pts, edges):
+        lengths = []
+        for i, j in edges:
+            lengths.append(float(np.linalg.norm(pts[i] - pts[j])))
+        return lengths
+
+    def _angleDeg(self, a, b, c):
+        v1 = a - b
+        v2 = c - b
+        n1 = np.linalg.norm(v1)
+        n2 = np.linalg.norm(v2)
+        if n1 <= 0.0 or n2 <= 0.0:
+            return 0.0
+        cosang = float(np.clip(np.dot(v1, v2) / (n1 * n2), -1.0, 1.0))
+        return float(np.degrees(np.arccos(cosang)))
+
+    def _polygonMinAngle(self, pts):
+        n = len(pts)
+        if n < 3:
+            return 0.0
+        angles = []
+        for i in range(n):
+            angles.append(self._angleDeg(pts[(i - 1) % n], pts[i], pts[(i + 1) % n]))
+        return min(angles) if angles else 0.0
+
+    def _tetVolume(self, pts):
+        return float(np.dot(pts[1] - pts[0], np.cross(pts[2] - pts[0], pts[3] - pts[0])) / 6.0)
+
+    def _tetMinDihedral(self, pts):
+        faces = ((0, 1, 2), (0, 1, 3), (0, 2, 3), (1, 2, 3))
+        normals = []
+        for i, j, k in faces:
+            normals.append(np.cross(pts[j] - pts[i], pts[k] - pts[i]))
+        # Face pairs that share each edge of a tet.
+        shared = ((0, 1), (0, 2), (0, 3), (1, 2), (1, 3), (2, 3))
+        angles = []
+        for a, b in shared:
+            n1 = normals[a]
+            n2 = normals[b]
+            l1 = np.linalg.norm(n1)
+            l2 = np.linalg.norm(n2)
+            if l1 <= 0.0 or l2 <= 0.0:
+                return 0.0
+            cosang = float(np.clip(np.dot(n1, n2) / (l1 * l2), -1.0, 1.0))
+            # Interior dihedral is 180 deg minus the angle between outward normals
+            # only if both normals point outward. Use the smaller angle between
+            # the planes, which is the usual tet quality dihedral.
+            ang = float(np.degrees(np.arccos(cosang)))
+            angles.append(min(ang, 180.0 - ang))
+        return min(angles) if angles else 0.0
+
+    def _sampleJacobians(self, elm):
+        '''Return sampled Jacobian/area values used by the solver, if available.'''
+        etype = getattr(elm, 'type', '')
+        values = []
+        try:
+            if etype == 'TET4N':
+                invdetJ, _B = elm.calcStrainDisplacementMatrix()
+                values.append(1.0 / (6.0 * float(invdetJ)) if invdetJ != 0.0 else 0.0)
+            elif etype == 'TET10N':
+                gauss = getattr(elm, 'gaussPnts', None) or []
+                for i in range(max(len(gauss) - 1, 0)):
+                    z1, z2, z3, z4 = gauss[i]
+                    invdetJ, _B = elm.calcStrainDisplacementMatrix(z1, z2, z3, z4)
+                    values.append(1.0 / (6.0 * float(invdetJ)) if invdetJ != 0.0 else 0.0)
+            elif etype == 'TRI3N':
+                area, _B = elm.calcStrainDisplacementMatrix()
+                values.append(float(area))
+            elif etype == 'TRI6N':
+                for z1, z2, z3 in ((1.0, 0.0, 0.0), (0.0, 1.0, 0.0), (0.0, 0.0, 1.0),
+                                   (0.5, 0.5, 0.0), (0.0, 0.5, 0.5), (0.5, 0.0, 0.5)):
+                    detJ, _B = elm.calcStrainDisplacementMatrix(z1, z2, z3)
+                    values.append(float(detJ))
+            elif etype in ('QUAD4N', 'QUAD8N', 'SHELL4N', 'SHELL8N'):
+                samples = ((-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0), (0.0, 0.0))
+                if etype in ('QUAD4N', 'QUAD8N'):
+                    for ksi, eta in samples:
+                        detJ, _B = elm.calcStrainDisplacementMatrix(ksi, eta)
+                        values.append(float(detJ))
+                elif hasattr(elm, 'shapeDerivs'):
+                    for ksi, eta in samples:
+                        detJ, _N, _dN = elm.shapeDerivs(ksi, eta)
+                        values.append(float(detJ))
+            elif etype in ('HEX8N', 'HEX20N'):
+                for ksi in (-1.0, 1.0):
+                    for eta in (-1.0, 1.0):
+                        for zeta in (-1.0, 1.0):
+                            detJ, _B = elm.calcStrainDisplacementMatrix(zeta, eta, ksi)
+                            values.append(float(detJ))
+                detJ, _B = elm.calcStrainDisplacementMatrix(0.0, 0.0, 0.0)
+                values.append(float(detJ))
+            elif etype in ('SHELL3N', 'SHELL6N'):
+                pts = [self._nodeXYZ(n) for n in self._elementCorners(elm)]
+                if len(pts) >= 3:
+                    values.append(0.5 * float(np.linalg.norm(np.cross(pts[1] - pts[0], pts[2] - pts[0]))))
+        except Exception:
+            values.append(0.0)
+        return values
+
+    def elementQuality(self, elm):
+        '''
+        Typical quality measures for one element.
+
+        status is 'fail' if the element is inverted or degenerate,
+        'warn' if it is usable but poorly shaped, otherwise 'ok'.
+        '''
+        etype = getattr(elm, 'type', '')
+        result = {
+            'number': int(getattr(elm, 'number', 0)),
+            'type': etype,
+            'status': 'ok',
+            'reasons': [],
+            'jacobian': None,
+            'aspect': None,
+            'min_angle': None,
+        }
+        if etype in ('MASS1N', 'MASS1N2D'):
+            return result
+
+        corners = self._elementCorners(elm)
+        if len(corners) < 2:
+            result['status'] = 'fail'
+            result['reasons'].append('too few nodes')
+            return result
+        pts = [self._nodeXYZ(n) for n in corners]
+        ids = [int(n.number) for n in corners]
+        if len(set(ids)) != len(ids):
+            result['status'] = 'fail'
+            result['reasons'].append('repeated nodes')
+
+        if etype in ('TET4N', 'TET10N'):
+            edges = ((0, 1), (0, 2), (0, 3), (1, 2), (1, 3), (2, 3))
+        elif etype in ('HEX8N', 'HEX20N'):
+            edges = ((0, 1), (1, 2), (2, 3), (3, 0), (4, 5), (5, 6), (6, 7), (7, 4),
+                     (0, 4), (1, 5), (2, 6), (3, 7))
+        elif etype in ('QUAD4N', 'QUAD8N', 'SHELL4N', 'SHELL8N'):
+            edges = ((0, 1), (1, 2), (2, 3), (3, 0))
+        elif etype in ('TRI3N', 'TRI6N', 'SHELL3N', 'SHELL6N'):
+            edges = ((0, 1), (1, 2), (2, 0))
+        else:
+            edges = tuple((i, i + 1) for i in range(len(pts) - 1))
+
+        lengths = self._edgeLengths(pts, edges) if len(pts) >= 2 else []
+        if lengths:
+            min_len = min(lengths)
+            max_len = max(lengths)
+            result['aspect'] = (max_len / min_len) if min_len > 0.0 else float('inf')
+            if min_len <= 1.0e-12:
+                result['status'] = 'fail'
+                result['reasons'].append('zero-length edge')
+            elif result['aspect'] > 10.0 and result['status'] != 'fail':
+                result['status'] = 'warn'
+                result['reasons'].append('aspect ratio %.3g' % result['aspect'])
+
+        jacobians = self._sampleJacobians(elm)
+        if etype in ('TET4N', 'TET10N') and len(pts) == 4:
+            vol = self._tetVolume(pts)
+            if not jacobians:
+                jacobians = [vol]
+            result['min_angle'] = self._tetMinDihedral(pts)
+        elif etype in ('TRI3N', 'TRI6N', 'QUAD4N', 'QUAD8N', 'SHELL3N', 'SHELL4N', 'SHELL6N', 'SHELL8N'):
+            result['min_angle'] = self._polygonMinAngle(pts)
+
+        if jacobians:
+            result['jacobian'] = min(jacobians)
+            if min(jacobians) <= 0.0:
+                result['status'] = 'fail'
+                result['reasons'].append('non-positive Jacobian')
+            elif max(jacobians) > 0.0:
+                scaled = min(jacobians) / max(jacobians)
+                if scaled < 0.05 and result['status'] != 'fail':
+                    result['status'] = 'warn'
+                    result['reasons'].append('Jacobian ratio %.3g' % scaled)
+
+        if result['min_angle'] is not None and result['status'] != 'fail':
+            limit = 10.0 if etype in ('TET4N', 'TET10N') else 15.0
+            if result['min_angle'] < limit:
+                result['status'] = 'warn'
+                result['reasons'].append('min angle %.3g deg' % result['min_angle'])
+        return result
+
+    def checkElementQuality(self, elements=None, verbose=True, make_sets=True):
+        '''
+        Check element quality and optionally print a report.
+
+        Failed elements are stored as a new elementset, and their
+        nodes are stored as a new nodeset. Returns the failed
+        element numbers.
+        '''
+        mesh = self._pairMesh()
+        if mesh is None or not getattr(mesh, 'elements', None):
+            if verbose:
+                print('\n\tThere is no mesh to check.')
+            return []
+
+        if elements is None:
+            if self.selected_elements:
+                chosen = []
+                for eid in self.selected_elements:
+                    elm = mesh.elements.get(eid, self.selected_elements[eid])
+                    if elm is not None:
+                        chosen.append(elm)
+            else:
+                chosen = [mesh.elements[eid] for eid in sorted(mesh.elements)]
+                if verbose:
+                    print('\n\tNo elements selected. Checking all %d elements.' % len(chosen))
+        else:
+            chosen = []
+            for item in elements:
+                if hasattr(item, 'nodes'):
+                    chosen.append(item)
+                elif mesh is not None and item in mesh.elements:
+                    chosen.append(mesh.elements[item])
+
+        failed = []
+        warned = []
+        jacobians = []
+        aspects = []
+        angles = []
+        failed_nodes = {}
+        failed_elms = {}
+        for elm in chosen:
+            quality = self.elementQuality(elm)
+            if quality['jacobian'] is not None:
+                jacobians.append(quality['jacobian'])
+            if quality['aspect'] is not None and np.isfinite(quality['aspect']):
+                aspects.append(quality['aspect'])
+            if quality['min_angle'] is not None:
+                angles.append(quality['min_angle'])
+            if quality['status'] == 'fail':
+                failed.append(quality['number'])
+                failed_elms[quality['number']] = elm
+                for node in elm.nodes:
+                    failed_nodes[int(node.number)] = node
+            elif quality['status'] == 'warn':
+                warned.append(quality['number'])
+
+        failed = sorted(set(failed))
+        warned = sorted(set(warned))
+        if verbose:
+            print('\n\tCheck Element Quality')
+            print('\tChecked %d elements.' % len(chosen))
+            print('\tFailed: %d' % len(failed))
+            print('\tWarned: %d' % len(warned))
+            if jacobians:
+                print('\tJacobian/volume/area: min %g, max %g' % (min(jacobians), max(jacobians)))
+            if aspects:
+                print('\tAspect ratio: min %g, max %g' % (min(aspects), max(aspects)))
+            if angles:
+                print('\tMinimum angle: min %g deg, max %g deg' % (min(angles), max(angles)))
+            if failed:
+                print('\tFailed elements: %s' % ', '.join(str(n) for n in failed))
+            if warned:
+                shown = warned[:20]
+                extra = '' if len(warned) <= 20 else ', ...'
+                print('\tWarned elements: %s%s' % (', '.join(str(n) for n in shown), extra))
+            if make_sets and failed:
+                next_es = max(self.elementsets) + 1 if self.elementsets else 1
+                next_ns = max(self.nodesets) + 1 if self.nodesets else 1
+                self.elementsets[next_es] = dict(failed_elms)
+                self.nodesets[next_ns] = dict(failed_nodes)
+                print('\tElementset %d created from %d failed elements.' % (next_es, len(failed_elms)))
+                print('\tNodeset %d created from nodes of failed elements, %d nodes.' % (
+                    next_ns, len(failed_nodes)))
+            elif not failed:
+                print('\tNo elements failed the quality check.')
+        return failed
+
+    def _uniqueNodePairs(self, nodeset1, nodeset2, tolerance):
+        '''
+        Unique 1-to-1 pairs between two nodesets.
+
+        A node may pair with only one node of the other set.
+        Returns (pairs, warnings).
+        '''
+        ids1, nodes1, xyz1 = self._nodesetPoints(nodeset1)
+        ids2, nodes2, xyz2 = self._nodesetPoints(nodeset2)
+        warnings = []
+        pairs = []
+        if len(xyz1) == 0 or len(xyz2) == 0:
+            return pairs, warnings
+        tree1 = cKDTree(xyz1)
+        tree2 = cKDTree(xyz2)
+        near1 = []
+        near2 = []
+        for i, p in enumerate(xyz1):
+            hits = []
+            for j in tree2.query_ball_point(p, r=float(tolerance)):
+                if float(np.linalg.norm(xyz2[j] - p)) < float(tolerance):
+                    hits.append(j)
+            near1.append(hits)
+            if len(hits) > 1:
+                warnings.append(
+                    'Node %d in nodeset %d is within tolerance of nodes %s in nodeset %d. '
+                    'A node can only be paired with one other node.' % (
+                        ids1[i], nodeset1, ', '.join(str(ids2[j]) for j in hits), nodeset2))
+        for j, p in enumerate(xyz2):
+            hits = []
+            for i in tree1.query_ball_point(p, r=float(tolerance)):
+                if float(np.linalg.norm(xyz1[i] - p)) < float(tolerance):
+                    hits.append(i)
+            near2.append(hits)
+            if len(hits) > 1:
+                warnings.append(
+                    'Node %d in nodeset %d is within tolerance of nodes %s in nodeset %d. '
+                    'A node can only be paired with one other node.' % (
+                        ids2[j], nodeset2, ', '.join(str(ids1[i]) for i in hits), nodeset1))
+        if warnings:
+            return pairs, warnings
+        used2 = set()
+        for i, hits in enumerate(near1):
+            if len(hits) != 1:
+                continue
+            j = hits[0]
+            if len(near2[j]) != 1 or near2[j][0] != i:
+                warnings.append(
+                    'Node %d in nodeset %d and node %d in nodeset %d are not a unique pair.' % (
+                        ids1[i], nodeset1, ids2[j], nodeset2))
+                continue
+            if j in used2:
+                continue
+            used2.add(j)
+            pairs.append((ids1[i], nodes1[i], ids2[j], nodes2[j]))
+        return pairs, warnings
+
+    def _setNodeXYZ(self, mesh, nid, xyz):
+        node = None
+        if mesh is not None:
+            node = mesh.nodes.get(int(nid))
+        if node is None:
+            return
+        node.coord[0][0] = float(xyz[0])
+        node.coord[1][0] = float(xyz[1])
+        node.coord[2][0] = float(xyz[2])
+
+    def _rebuildMovedMesh(self, mesh):
+        if mesh is None:
+            return
+        self.updateMeshViewBounds(mesh)
+        self.buildDisplayList(mesh)
+        if getattr(self, 'gui', None) is not None and getattr(self.gui, 'viewer', None) is not None:
+            self.gui.viewer.update()
+
+    def alignPairedNodes(self, nodeset1, nodeset2, tolerance):
+        '''
+        Move uniquely paired nodes to the midpoint of their
+        original coordinates. Restores the mesh if connected
+        elements fail the quality check.
+        '''
+        info = {
+            'aligned': False,
+            'moved_pairs': 0,
+            'warnings': [],
+            'failed_elements': [],
+            'quality_failed': False,
+        }
+        if nodeset1 == nodeset2:
+            info['warnings'].append('Mesh alignment needs two different nodesets.')
+            return info
+        mesh = self._pairMesh()
+        if mesh is None or not getattr(mesh, 'nodes', None):
+            info['warnings'].append('There is no mesh to adjust.')
+            return info
+        pairs, warnings = self._uniqueNodePairs(nodeset1, nodeset2, tolerance)
+        if warnings:
+            info['warnings'].extend(warnings)
+            info['warnings'].append('Mesh was not adjusted because node pairing is not unique.')
+            return info
+        if not pairs:
+            info['warnings'].append('No unique node pairs were found within the tolerance.')
+            return info
+
+        saved = {}
+        moved = set()
+        for nid1, _n1, nid2, _n2 in pairs:
+            node1 = mesh.nodes.get(int(nid1))
+            node2 = mesh.nodes.get(int(nid2))
+            if node1 is None or node2 is None:
+                continue
+            p1 = self._nodeXYZ(node1)
+            p2 = self._nodeXYZ(node2)
+            if int(nid1) not in saved:
+                saved[int(nid1)] = p1.copy()
+            if int(nid2) not in saved:
+                saved[int(nid2)] = p2.copy()
+            mid = 0.5 * (p1 + p2)
+            self._setNodeXYZ(mesh, nid1, mid)
+            self._setNodeXYZ(mesh, nid2, mid)
+            moved.add(int(nid1))
+            moved.add(int(nid2))
+        info['moved_pairs'] = len(pairs)
+        if not moved:
+            info['warnings'].append('Paired nodes were not found in the current mesh.')
+            return info
+
+        affected = []
+        for elm in mesh.elements.values():
+            if any(int(node.number) in moved for node in elm.nodes):
+                affected.append(elm)
+        failed = self.checkElementQuality(affected, verbose=False, make_sets=False)
+        if failed:
+            for nid, xyz in saved.items():
+                self._setNodeXYZ(mesh, nid, xyz)
+            self._rebuildMovedMesh(mesh)
+            info['quality_failed'] = True
+            info['failed_elements'] = failed
+            return info
+
+        self._rebuildMovedMesh(mesh)
+        info['aligned'] = True
+        return info
+
+    def pairNodesets(self, nodeset1, nodeset2, tolerance, align=False):
+        '''
+        Build two new nodesets from nodeset1 and nodeset2.
+
+        Each new set keeps only the nodes that lie closer than
+        tolerance to at least one node of the other original set.
+        If align is true, uniquely paired nodes are moved to
+        their midpoint when the surrounding elements stay valid.
+        Returns a result dict with the new nodeset ids.
+        '''
+        kept1 = self._nodesNearOtherSet(nodeset1, nodeset2, tolerance)
+        kept2 = self._nodesNearOtherSet(nodeset2, nodeset1, tolerance)
+        next_id = max(self.nodesets) + 1 if self.nodesets else 1
+        new_id1 = next_id
+        new_id2 = next_id + 1
+        self.nodesets[new_id1] = kept1
+        self.nodesets[new_id2] = kept2
+        result = {
+            'new_id1': new_id1,
+            'new_id2': new_id2,
+            'aligned': False,
+            'moved_pairs': 0,
+            'warnings': [],
+            'failed_elements': [],
+            'quality_failed': False,
+        }
+        if align:
+            aligned = self.alignPairedNodes(nodeset1, nodeset2, tolerance)
+            result.update(aligned)
+        return result
+
+    def geometryNodesetMembers(self, mesh, entities):
+        '''Mesh nodes recorded on the selected vertices, lines or faces.'''
+        found = {}
+        if mesh is None:
+            return found
+        for obj in entities:
+            recorded = []
+            for nid in getattr(obj, 'node_ids', None) or []:
+                node = mesh.nodes.get(int(nid))
+                if node is not None:
+                    recorded.append(node)
+            if not recorded:
+                recorded = self._recover_geometry_nodes(mesh, obj)
+                if recorded:
+                    obj.node_ids = {int(node.number) for node in recorded}
+            for node in recorded:
+                found[int(node.number)] = node
+        return found
 
 
     def updateMeshViewBounds(self, mesh):
@@ -3994,6 +4769,8 @@ or .sol-files.
         self.clearModel()
         self.nodesets	  = tmpmodel.nodesets
         self.elementsets  = tmpmodel.elementsets
+        self.nodeset_names = dict(getattr(tmpmodel, 'nodeset_names', {}) or {})
+        self.elementset_names = dict(getattr(tmpmodel, 'elementset_names', {}) or {})
         self.materials 	  = tmpmodel.materials
         self.sections 	  = tmpmodel.sections
         self.meshes 	  = tmpmodel.meshes
@@ -4070,6 +4847,8 @@ or .sol-files.
         print('\n\n\tOpening file', newResults+'.out')
         print('\t--------------------------------',end=' ')
         self.results[newResults] = pickle.load(open(filename,'rb'))[0]
+        from jointsolve import ensure_superelement_skins
+        ensure_superelement_skins(self.results[newResults])
 
         # Fresh results mesh must not keep a stale selection display state
         self.nodesSelected = False
@@ -5925,8 +6704,9 @@ or .sol-files.
 
     def _drawSelectedPartVolumes(self, geom):
         glDisable(GL_CULL_FACE)
-        glLineWidth(3.0)
-        glColor3f(0.85, 0.1, 0.1)
+        glDisable(GL_DEPTH_TEST)
+        glLineWidth(4.0)
+        glColor3f(0.9, 0.05, 0.05)
         for part in self.selected_volumes.values():
             for line in part.lines.values():
                 if len(line.points) < 2:
@@ -5935,6 +6715,7 @@ or .sol-files.
                 for p in line.points:
                     glVertex3f(p.x(), p.y(), p.z())
                 glEnd()
+        glEnable(GL_DEPTH_TEST)
         glEnable(GL_CULL_FACE)
 
 
@@ -5944,7 +6725,6 @@ or .sol-files.
     '''
         mesh.displayLists['selected elements'] = glGenLists(1)
 
-        nodes = self.selected_nodes
         elements = self.selected_elements
 
         glNewList(mesh.displayLists['selected elements'], GL_COMPILE)
@@ -5994,21 +6774,33 @@ or .sol-files.
                              [ 4,16], [16, 5], [ 5,17], [17, 6], [ 6,18], [18, 7], [ 7,19], [19, 4]]
 
             for k in range(len(nodelines)):
+                nd0 = elements[j].nodes[nodelines[k][0]]
+                nd1 = elements[j].nodes[nodelines[k][1]]
                 glBegin(GL_LINES)
                 glColor3f(1.0, 0.0, 0.0)
-                glVertex3f(nodes[elements[j].nodes[nodelines[k][0]].number].coord[0][0],
-                           nodes[elements[j].nodes[nodelines[k][0]].number].coord[1][0],
-                           nodes[elements[j].nodes[nodelines[k][0]].number].coord[2][0])
-                glVertex3f(nodes[elements[j].nodes[nodelines[k][1]].number].coord[0][0],
-                           nodes[elements[j].nodes[nodelines[k][1]].number].coord[1][0],
-                           nodes[elements[j].nodes[nodelines[k][1]].number].coord[2][0])
+                glVertex3f(nd0.coord[0][0], nd0.coord[1][0], nd0.coord[2][0])
+                glVertex3f(nd1.coord[0][0], nd1.coord[1][0], nd1.coord[2][0])
                 glEnd()
 
         glEndList()		
 
 
-    def _surface_outline_coords(self, surf):
+    def _surface_outline_coords(self, surf, mesh=None):
         '''Boundary edges of the filled superelement surface.'''
+        edges = surf.get('edges')
+        nodes = getattr(mesh, 'nodes', None) if mesh is not None else None
+        if edges and nodes:
+            lines = []
+            for a, b in edges:
+                na = nodes.get(a)
+                nb = nodes.get(b)
+                if na is None or nb is None:
+                    continue
+                lines.append((
+                    (na.coord[0][0], na.coord[1][0], na.coord[2][0]),
+                    (nb.coord[0][0], nb.coord[1][0], nb.coord[2][0]),
+                ))
+            return lines
         counts = {}
         corners = surf.get('corners') or []
         triangles = surf.get('triangles') or []
@@ -6048,7 +6840,7 @@ or .sol-files.
                 red, green, blue = surf['color']
                 glColor3f(red, green, blue)
                 glBegin(GL_LINES)
-                for p0, p1 in self._surface_outline_coords(surf):
+                for p0, p1 in self._surface_outline_coords(surf, mesh):
                     glVertex3f(p0[0], p0[1], p0[2])
                     glVertex3f(p1[0], p1[1], p1[2])
                 glEnd()
@@ -6095,6 +6887,7 @@ or .sol-files.
         if solution == None and hasattr(mesh, 'external'):
             nodes = mesh.external
         elements = mesh.elements
+        part_colors = self.partElementColors(mesh) if solution is None else {}
 
         if solution == None:
             mesh.displayLists['nodes'] = glGenLists(1)
@@ -6117,7 +6910,7 @@ or .sol-files.
             # wireframe mode, original model, lines only
             glNewList(mesh.displayLists['wireframe'], GL_COMPILE)
 
-            glLineWidth(3.0)
+            glLineWidth(MESH_EDGE_LINE_WIDTH)
             for j in elements:
                 nodelines = []
                 if elements[j].type in ['MASS1N', 'MASS1N2D']:
@@ -6157,12 +6950,15 @@ or .sol-files.
                                  [ 0,12], [12, 4], [ 1,13], [13, 5], [ 2,14], [14, 6], [ 3,15], [15, 7],
                                  [ 4,16], [16, 5], [ 5,17], [17, 6], [ 6,18], [18, 7], [ 7,19], [19, 4]]
 
+                edge_rgb = part_colors.get(j, (0.05, 0.1, 0.05))
+                if j in part_colors:
+                    edge_rgb = (edge_rgb[0] * 0.35, edge_rgb[1] * 0.35, edge_rgb[2] * 0.35)
                 for k in range(len(nodelines)):
                     if len(allexternal) != 0:
                         if set([elements[j].nodes[nodelines[k][0]].number,
                                 elements[j].nodes[nodelines[k][1]].number]).issubset(allexternal):
                             glBegin(GL_LINES)
-                            glColor3f(0.05, 0.1, 0.05)
+                            glColor4f(edge_rgb[0], edge_rgb[1], edge_rgb[2], MESH_EDGE_ALPHA)
                             glVertex3f(nodes[elements[j].nodes[nodelines[k][0]].number].coord[0][0],
                                        nodes[elements[j].nodes[nodelines[k][0]].number].coord[1][0],
                                        nodes[elements[j].nodes[nodelines[k][0]].number].coord[2][0])
@@ -6172,7 +6968,7 @@ or .sol-files.
                             glEnd()
                     else:
                         glBegin(GL_LINES)
-                        glColor3f(0.05, 0.1, 0.05)
+                        glColor4f(edge_rgb[0], edge_rgb[1], edge_rgb[2], MESH_EDGE_ALPHA)
                         glVertex3f(nodes[elements[j].nodes[nodelines[k][0]].number].coord[0][0],
                                    nodes[elements[j].nodes[nodelines[k][0]].number].coord[1][0],
                                    nodes[elements[j].nodes[nodelines[k][0]].number].coord[2][0])
@@ -6215,6 +7011,7 @@ or .sol-files.
                                  [ 9, 1, 8], [ 2, 9,10], [ 3,10,11], [ 0,11, 8], [ 9, 8,10], [10, 8,11],
                                  [ 5,17,16], [17, 6,18], [18, 7,19], [19, 4,16], [16,17,18], [18,19,16]]
 
+                face_rgb = part_colors.get(j, (0.2, 0.4, 0.2))
                 for k in range(len(facenodes)):
                     if len(allexternal) != 0:
                         if set([elements[j].nodes[facenodes[k][0]].number,
@@ -6227,7 +7024,7 @@ or .sol-files.
                             p1 = (n1.coord[0][0], n1.coord[1][0], n1.coord[2][0])
                             p2 = (n2.coord[0][0], n2.coord[1][0], n2.coord[2][0])
                             glBegin(GL_TRIANGLES)
-                            glColor3f(0.2, 0.4, 0.2)
+                            glColor3f(face_rgb[0], face_rgb[1], face_rgb[2])
                             emitFlatNormal(p0, p1, p2)
                             glVertex3f(p0[0], p0[1], p0[2])
                             glVertex3f(p1[0], p1[1], p1[2])
@@ -6241,7 +7038,7 @@ or .sol-files.
                         p1 = (n1.coord[0][0], n1.coord[1][0], n1.coord[2][0])
                         p2 = (n2.coord[0][0], n2.coord[1][0], n2.coord[2][0])
                         glBegin(GL_TRIANGLES)
-                        glColor3f(0.2, 0.4, 0.2)
+                        glColor3f(face_rgb[0], face_rgb[1], face_rgb[2])
                         emitFlatNormal(p0, p1, p2)
                         glVertex3f(p0[0], p0[1], p0[2])
                         glVertex3f(p1[0], p1[1], p1[2])
@@ -6290,22 +7087,22 @@ or .sol-files.
                 # wireframe mode, model with displacement, lines only
                 glNewList(self.displayLists[solution][result][subresult]['wireframe'], GL_COMPILE)
 
-                glLineWidth(3.0)
+                glLineWidth(MESH_EDGE_LINE_WIDTH)
                 for j in elements:
-                    glColor3f(0.0, 0.3, 0.0)
+                    glColor4f(0.0, 0.3, 0.0, MESH_EDGE_ALPHA)
                     nodelines = []
                     if elements[j].type == 'ROD2N2D':
                         nodelines = [[0,1]]
-                        glColor3f(0.0, 0.0, 1.0)
+                        glColor4f(0.0, 0.0, 1.0, MESH_EDGE_ALPHA)
                     elif elements[j].type == 'ROD2N':
                         nodelines = [[0,1]]
-                        glColor3f(0.0, 0.0, 1.0)
+                        glColor4f(0.0, 0.0, 1.0, MESH_EDGE_ALPHA)
                     elif elements[j].type == 'BEAM2N2D':
                         nodelines = [[0,1]]
-                        glColor3f(0.0, 0.0, 1.0)
+                        glColor4f(0.0, 0.0, 1.0, MESH_EDGE_ALPHA)
                     elif elements[j].type == 'BEAM2N':
                         nodelines = [[0,1]]
-                        glColor3f(0.0, 0.0, 1.0)
+                        glColor4f(0.0, 0.0, 1.0, MESH_EDGE_ALPHA)
                     elif elements[j].type in ['TRI3N', 'SHELL3N']:
                         nodelines = [[0,1], [1,2], [2,0]]
                     elif elements[j].type in ['TRI6N', 'SHELL6N']:
