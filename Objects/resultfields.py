@@ -423,6 +423,69 @@ def complexParts(c):
     }
 
 
+def levelLabel(level):
+    '''Tree and legend name for a JointHarmonic load multiplier.'''
+    if level is None:
+        return 'Level'
+    try:
+        value = float(level)
+    except (TypeError, ValueError):
+        return 'Level %s' % level
+    if abs(value - round(value)) < 1e-6 * max(1.0, abs(value)):
+        return 'Level %d' % int(round(value))
+    return 'Level %g' % value
+
+
+def animationGroups(sol):
+    '''
+    [(level label, [cycles...])] for the results tree.
+
+    New results keep one group per requested level. Older files stored
+    only the last level; those cycles still carry a level number.
+    '''
+    grouped = getattr(sol, 'level_cycles', None) or []
+    if grouped:
+        return [(levelLabel(group.get('level')), list(group.get('cycles') or []))
+                for group in grouped]
+    cycles = list(getattr(sol, 'resonance_cycles', None) or [])
+    if not cycles and getattr(sol, 'resonance_cycle', None):
+        cycles = [sol.resonance_cycle]
+    if not cycles:
+        cycles = list(getattr(getattr(sol, 'mesh', None), 'resonance_cycles', None) or [])
+    order = []
+    buckets = {}
+    for cycle in cycles:
+        label = levelLabel(cycle.get('level'))
+        if label not in buckets:
+            order.append(label)
+            buckets[label] = []
+        buckets[label].append(cycle)
+    return [(label, buckets[label]) for label in order]
+
+
+def jointPlotSeries(sol):
+    '''One frequency-response record per load level, for the FRF plot.'''
+    stored = getattr(sol, 'level_results', None) or []
+    usable = []
+    for entry in stored:
+        freqs = entry.get('f')
+        if freqs is not None and len(freqs) > 0:
+            usable.append(entry)
+    if usable:
+        return usable
+    levels = list(getattr(sol, 'joint_levels', None) or [])
+    level = levels[-1] if levels else None
+    return [{
+        'level': level,
+        'f': getattr(sol, 'f', None),
+        'displacement': getattr(sol, 'displacement', {}) or {},
+        'velocity': getattr(sol, 'velocity', {}) or {},
+        'acceleration': getattr(sol, 'acceleration', {}) or {},
+        'stress': getattr(sol, 'stress', {}) or {},
+        'strain': getattr(sol, 'strain', {}) or {},
+    }]
+
+
 def strainTreeKey(key):
     '''Map stress-style continuum keys to e_xx ... for strain trees/CSV.'''
     return STRAIN_TREE_LABELS.get(key, key)

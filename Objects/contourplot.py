@@ -93,6 +93,10 @@ EDGE_LINES = {
 
 BEAM_ROD_TYPES = ('ROD2N2D', 'ROD2N', 'BEAM2N2D', 'BEAM2N')
 
+# Element edge lines in the 3D viewer.
+MESH_EDGE_LINE_WIDTH = 1.5
+MESH_EDGE_ALPHA = 0.8
+
 
 def normalizeScalar(value, vmin, vmax):
     '''Map scalar into [0, 1] for 1D colormap texture coordinate.'''
@@ -133,10 +137,10 @@ def emitFlatNormal(p0, p1, p2):
     glNormal3f(nx, ny, nz)
 
 
-def emitContourVertex(x, y, z, value, vmin, vmax):
+def emitContourVertex(x, y, z, value, vmin, vmax, alpha=1.0):
     '''Emit a vertex coloured by scalar via 1D texture coordinate.'''
     glTexCoord1f(normalizeScalar(value, vmin, vmax))
-    glColor3f(1.0, 1.0, 1.0)
+    glColor4f(1.0, 1.0, 1.0, float(alpha))
     glVertex3f(x, y, z)
 
 
@@ -305,7 +309,7 @@ def drawDisplacementContourFaces(elements, nodes, allexternal, solution, subresu
 def drawDisplacementContourEdges(elements, nodes, allexternal, solution, subresult,
                                  scale_factor, vmin, vmax):
     '''Wire edges for continuum + beam/rod centreline, coloured by displacement.'''
-    glLineWidth(3.0)
+    glLineWidth(MESH_EDGE_LINE_WIDTH)
     for j in elements:
         etype = elements[j].type
         nodelines = EDGE_LINES.get(etype, [])
@@ -317,7 +321,7 @@ def drawDisplacementContourEdges(elements, nodes, allexternal, solution, subresu
                 node = elements[j].nodes[corner]
                 x, y, z = deformedPosition(node, solution, scale_factor)
                 s = displacementScalar(node, solution, subresult)
-                emitContourVertex(x, y, z, s, vmin, vmax)
+                emitContourVertex(x, y, z, s, vmin, vmax, MESH_EDGE_ALPHA)
             glEnd()
 
 
@@ -424,7 +428,7 @@ def drawModeContourFaces(elements, nodes, allexternal, mesh, eigenvector, move, 
 def drawModeContourEdges(elements, nodes, allexternal, mesh, eigenvector, move, is3D,
                          nodal_scalars, vmin, vmax):
     '''Wire edges coloured by nodal scalars (continuum + beam centreline).'''
-    glLineWidth(3.0)
+    glLineWidth(MESH_EDGE_LINE_WIDTH)
     for j in elements:
         etype = elements[j].type
         nodelines = EDGE_LINES.get(etype, [])
@@ -436,7 +440,7 @@ def drawModeContourEdges(elements, nodes, allexternal, mesh, eigenvector, move, 
                 nd = elements[j].nodes[corner]
                 x, y, z = modeDeformedCoord(nodes, mesh, nd.number, eigenvector, move, is3D)
                 s = nodal_scalars.get(nd.number, 0.0)
-                emitContourVertex(x, y, z, s, vmin, vmax)
+                emitContourVertex(x, y, z, s, vmin, vmax, MESH_EDGE_ALPHA)
             glEnd()
 
 
@@ -465,7 +469,7 @@ def drawModeSolidGreenFaces(elements, nodes, allexternal, mesh, eigenvector, mov
 
 def drawModeWireframe(elements, nodes, allexternal, mesh, eigenvector, move, is3D):
     '''Dark silhouette edges on a deformed mode shape (no colormap).'''
-    glLineWidth(3.0)
+    glLineWidth(MESH_EDGE_LINE_WIDTH)
     for j in elements:
         etype = elements[j].type
         if etype in ('MASS1N2D', 'MASS1N'):
@@ -482,7 +486,7 @@ def drawModeWireframe(elements, nodes, allexternal, mesh, eigenvector, move, is3
             if etype not in BEAM_ROD_TYPES and not edgeIsExternal(elements[j], edge, allexternal):
                 continue
             glBegin(GL_LINES)
-            glColor3f(0.05, 0.1, 0.05)
+            glColor4f(0.05, 0.1, 0.05, MESH_EDGE_ALPHA)
             for corner in edge:
                 nd = elements[j].nodes[corner]
                 x, y, z = modeDeformedCoord(nodes, mesh, nd.number, eigenvector, move, is3D)

@@ -25,7 +25,7 @@ from resultfields import (
     fieldKeysForElementType, extremeNodalFieldValues, TEXT_HEADER_LABELS,
     HISTORY_NODE_RESULTS, HISTORY_ELEMENT_RESULTS,
     NODE_DOF_NAMES, strainTreeKey, historyFieldKeys,
-    as1d, complexParts,
+    as1d, complexParts, levelLabel,
 )
 from modesio import (
     writeModFile as write_mod_file,
@@ -2625,15 +2625,22 @@ class JointHarmonic(Static):
             fobj.write('\t\tThe damping ratio acts on the modes of the bolted assembly with the gaps open.\n')
         levels = getattr(self, 'joint_levels', [])
         fobj.write('\t\tLevels: %s\n' % levels)
-        fobj.write('\t\tViewer curve is the last level, harmonic 1.\n')
+        fobj.write('\t\tViewer curves are harmonic 1 at every level.\n')
         if getattr(self, 'peak_frequency', None) is not None:
             fobj.write('\t\tDisplayed shape taken at %.6g Hz\n' % self.peak_frequency)
-        cycles = getattr(self, 'resonance_cycles', None) or []
-        if not cycles and getattr(self, 'resonance_cycle', None):
-            cycles = [self.resonance_cycle]
-        if cycles:
-            fobj.write('\t\tFrequency cycles: %s\n' % ', '.join(
-                '%.6g Hz' % cyc['frequency'] for cyc in cycles))
+        groups = getattr(self, 'level_cycles', None) or []
+        if groups:
+            for group in groups:
+                cycles = group.get('cycles') or []
+                text = ', '.join('%.6g Hz' % cyc['frequency'] for cyc in cycles) if cycles else '(none)'
+                fobj.write('\t\tFrequency cycles, %s: %s\n' % (levelLabel(group.get('level')), text))
+        else:
+            cycles = getattr(self, 'resonance_cycles', None) or []
+            if not cycles and getattr(self, 'resonance_cycle', None):
+                cycles = [self.resonance_cycle]
+            if cycles:
+                fobj.write('\t\tFrequency cycles: %s\n' % ', '.join(
+                    '%.6g Hz' % cyc['frequency'] for cyc in cycles))
         report = getattr(self, 'joint_report', None) or {}
         for se in report.get('superelements') or []:
             fobj.write('\n\t\tSuperelement %s   (elementset %s)\n' % (se['id'], se['elementset']))

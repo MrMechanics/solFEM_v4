@@ -19,6 +19,88 @@ import numpy as np
 
 from geometry import Point3D, Vertex, Line, Face
 
+try:
+    from matplotlib.colors import CSS4_COLORS, to_rgb
+except Exception:
+    CSS4_COLORS = {}
+
+    def to_rgb(color):
+        return (0.5, 0.5, 0.5)
+
+
+# Default shaded colours already used for STEP parts.
+PART_DEFAULT_COLORS = (
+    (0.55, 0.62, 0.56),
+    (0.66, 0.58, 0.46),
+    (0.50, 0.60, 0.68),
+    (0.68, 0.54, 0.52),
+    (0.58, 0.64, 0.48),
+    (0.60, 0.54, 0.68),
+)
+
+# Colours offered in the part Edit dialog, in display order.
+PART_EDIT_COLORS = (
+    'black', 'dimgrey', 'grey', 'darkgrey', 'silver', 'lightgrey',
+    'whitesmoke', 'white', 'firebrick', 'lightcoral', 'peru', 'tan',
+    'orange', 'goldenrod', 'darkkhaki', 'olive', 'forestgreen',
+    'lightseagreen', 'cadetblue', 'steelblue', 'mediumpurple',
+    'mediumorchid', 'orchid', 'palevioletred',
+)
+
+
+def cssColorNames():
+    '''Matplotlib CSS colour names for the part Edit dialog, in display order.'''
+    return [name for name in PART_EDIT_COLORS if name in CSS4_COLORS]
+
+
+def cssColorRGB(name):
+    '''RGB triple in 0..1 for a matplotlib CSS colour name.'''
+    hexcol = CSS4_COLORS.get(str(name))
+    if not hexcol:
+        return None
+    rgb = to_rgb(hexcol)
+    return (float(rgb[0]), float(rgb[1]), float(rgb[2]))
+
+
+def closestCssColor(rgb):
+    '''Part Edit colour name nearest to an RGB triple.'''
+    names = cssColorNames()
+    if not names:
+        return ''
+    target = (float(rgb[0]), float(rgb[1]), float(rgb[2]))
+    best_name = ''
+    best_dist = None
+    for name in names:
+        cr, cg, cb = to_rgb(CSS4_COLORS[name])
+        dist = (cr - target[0]) ** 2 + (cg - target[1]) ** 2 + (cb - target[2]) ** 2
+        if best_dist is None or dist < best_dist:
+            best_dist = dist
+            best_name = name
+    return best_name
+
+
+def defaultPartColor(index):
+    return PART_DEFAULT_COLORS[int(index) % len(PART_DEFAULT_COLORS)]
+
+
+def ensurePartColor(part, index=0):
+    '''Give a part a stored colour if an older file did not save one.'''
+    rgb = getattr(part, 'color', None)
+    name = getattr(part, 'color_name', None) or ''
+    if rgb and len(rgb) >= 3:
+        part.color = (float(rgb[0]), float(rgb[1]), float(rgb[2]))
+        if not name:
+            part.color_name = closestCssColor(part.color)
+        return part.color
+    css = cssColorRGB(name) if name else None
+    if css is not None:
+        part.color = css
+        part.color_name = str(name)
+        return part.color
+    part.color = defaultPartColor(index)
+    part.color_name = closestCssColor(part.color)
+    return part.color
+
 
 
 
@@ -32,6 +114,8 @@ entities used for picking and local mesh seeding.
 '''
     def __init__(self, name):
         self.name = name
+        self.color = None
+        self.color_name = ''
         self.lines = {}
         self.faces = {}
         self.vertices = {}

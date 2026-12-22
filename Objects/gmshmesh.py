@@ -13,6 +13,7 @@
 import os
 
 import numpy as np
+from scipy.spatial import cKDTree
 
 from nodes import Node
 from elements import GaussQuad, TET4N, TET10N
@@ -219,7 +220,524 @@ def _gmsh_to_fem_mesh(element_order):
     if not elements:
         raise RuntimeError(
             'Gmsh produced no tetrahedra. The part needs to be a closed solid.')
-    return Mesh(nodes, elements)
+    return Mesh(nodes, elements), tag_to_node
+
+
+def _node_point(node):
+    return (
+        float(node.coord[0][0]),
+        float(node.coord[1][0]),
+        float(node.coord[2][0]),
+    )
+
+
+def _entity_nodes(tag_to_node, dim, tag):
+    '''Finite-element nodes Gmsh classified on this vertex, curve or surface.
+
+    includeBoundary keeps the nodes that sit on the outline of a face or
+    the ends of a line. Those belong in the nodeset too.
+    '''
+    g = _get_gmsh()
+    try:
+        tags = g.model.mesh.getNodes(int(dim), int(tag), includeBoundary=True)[0]
+    except Exception:
+        return []
+    found = []
+    seen = set()
+    for tag_i in tags:
+        node = tag_to_node.get(int(tag_i))
+        if node is None or id(node) in seen:
+            continue
+        seen.add(id(node))
+        found.append(node)
+    return found
+
+
+def _sample_rows(points, limit):
+    points = np.asarray(points, dtype=float).reshape(-1, 3)
+    if len(points) <= limit:
+        return points
+    step = int(np.ceil(len(points) / float(limit)))
+    return points[::step]
+
+
+def _mean_nearest(src, dst):
+    '''Mean distance from src points to the nearest dst point.'''
+    src = _sample_rows(src, 80)
+    dst = _sample_rows(dst, 400)
+    if len(src) == 0 or len(dst) == 0:
+        return 1.0e30
+    if len(src) * len(dst) <= 64:
+        delta = src[:, None, :] - dst[None, :, :]
+        return float(np.sqrt((delta * delta).sum(axis=2).min(axis=1)).mean())
+    dist, _idx = cKDTree(dst).query(src, k=1)
+    return float(np.mean(dist))
+
+
+def _match_score(cloud, target):
+    '''
+    Bidirectional mean nearest distance.
+
+    A one-way score lets a small Gmsh face look close to a large CAD
+    face that only shares an edge, and the large face then steals the
+    match. Both directions have to agree.
+    '''
+    return max(_mean_nearest(cloud, target), _mean_nearest(target, cloud))
+
+
+def _cloud_views(points):
+    '''Sample a cloud once for repeated nearest-distance queries.'''
+    pts = np.asarray(points, dtype=float).reshape(-1, 3)
+    src = _sample_rows(pts, 80)
+    dst = _sample_rows(pts, 400)
+    tree = cKDTree(dst) if len(dst) > 1 else None
+    return src, dst, tree
+
+
+def _mean_nearest_views(src, dst, tree):
+    if len(src) == 0 or len(dst) == 0:
+        return 1.0e30
+    if tree is None:
+        delta = src - dst[0]
+        return float(np.sqrt((delta * delta).sum(axis=1)).mean())
+    dist, _idx = tree.query(src, k=1)
+    return float(np.mean(dist))
+
+
+def _match_score_views(cloud_views, target_views):
+    c_src, c_dst, c_tree = cloud_views
+    t_src, t_dst, t_tree = target_views
+    if len(c_dst) == 1 and len(t_dst) == 1:
+        return float(np.linalg.norm(c_dst[0] - t_dst[0]))
+    return max(
+        _mean_nearest_views(c_src, t_dst, t_tree),
+        _mean_nearest_views(t_src, c_dst, c_tree),
+    )
+
+
+def _clouds_far_apart(a, b, tol):
+    '''True when two point clouds cannot be the same CAD entity.'''
+    a = np.asarray(a, dtype=float).reshape(-1, 3)
+    b = np.asarray(b, dtype=float).reshape(-1, 3)
+    if len(a) == 0 or len(b) == 0:
+        return True
+    reach = 0.5 * (
+        float(np.linalg.norm(a.max(axis=0) - a.min(axis=0))) +
+        float(np.linalg.norm(b.max(axis=0) - b.min(axis=0)))
+    ) + 2.0 * float(tol)
+    return float(np.linalg.norm(a.mean(axis=0) - b.mean(axis=0))) > reach
+
+
+def _assign_nearest(groups, targets, tol, score_fn=None):
+    '''
+    Match each Gmsh entity to one part entity.
+
+    groups is a list of (tag, nodes, cloud).
+    targets is a list of (key, obj, cloud).
+    The closest pair wins, and a pair farther than tol is left unused.
+    '''
+    group_views = None
+    target_views = None
+    candidates = None
+    if score_fn is None:
+        group_views = [_cloud_views(cloud) for _tag, _nodes, cloud in groups]
+        target_views = [_cloud_views(target[2]) for target in targets]
+        if len(groups) * len(targets) > 500 and groups and targets:
+            gcent = np.asarray([np.asarray(group[2], dtype=float).reshape(-1, 3).mean(axis=0) for group in groups])
+            tcent = np.asarray([np.asarray(target[2], dtype=float).reshape(-1, 3).mean(axis=0) for target in targets])
+            delta = gcent[:, None, :] - tcent[None, :, :]
+            dist = np.sqrt((delta * delta).sum(axis=2))
+            keep = min(16, len(targets))
+            candidates = np.argpartition(dist, kth=keep - 1, axis=1)[:, :keep]
+    pairs = []
+    for gi, (_tag, _nodes, cloud) in enumerate(groups):
+        target_ids = range(len(targets)) if candidates is None else candidates[gi]
+        for ti in target_ids:
+            ti = int(ti)
+            target = targets[ti]
+            if score_fn is None:
+                score = _match_score_views(group_views[gi], target_views[ti])
+            else:
+                score = score_fn(cloud, target)
+            pairs.append((score, gi, ti))
+    pairs.sort(key=lambda row: row[0])
+    used_g = set()
+    used_t = set()
+    for score, gi, ti in pairs:
+        if gi in used_g or ti in used_t or score > tol:
+            continue
+        used_g.add(gi)
+        used_t.add(ti)
+        _key, obj, _target = targets[ti]
+        _tag, nodes, _cloud = groups[gi]
+        obj._mesh_nodes = list(nodes)
+        yield _tag, obj
+
+
+def _leftover_matches(groups, targets, matched):
+    used_tags = {tag for tag, _obj in matched}
+    used_objs = {id(obj) for _tag, obj in matched}
+    left_groups = [group for group in groups if group[0] not in used_tags]
+    left_targets = [target for target in targets if id(target[1]) not in used_objs]
+    return left_groups, left_targets
+
+
+def _point_segment_distance(point, a, b):
+    ab = b - a
+    denom = float(np.dot(ab, ab))
+    if denom < 1.0e-20:
+        return float(np.linalg.norm(point - a))
+    t = float(np.dot(point - a, ab)) / denom
+    t = 0.0 if t < 0.0 else (1.0 if t > 1.0 else t)
+    return float(np.linalg.norm(point - (a + t * ab)))
+
+
+def _points_segment_distance(points, a, b):
+    '''Distance from each point in (N, 3) to segment ab.'''
+    points = np.asarray(points, dtype=float).reshape(-1, 3)
+    a = np.asarray(a, dtype=float).reshape(3)
+    b = np.asarray(b, dtype=float).reshape(3)
+    ab = b - a
+    denom = float(np.dot(ab, ab))
+    if denom < 1.0e-20:
+        return np.linalg.norm(points - a, axis=1)
+    t = np.clip(((points - a) @ ab) / denom, 0.0, 1.0)
+    return np.linalg.norm(points - (a + t[:, None] * ab), axis=1)
+
+
+def _point_triangle_distance(point, a, b, c):
+    '''Shortest distance from a point to a triangle.'''
+    return float(_points_triangle_distance(np.asarray(point, dtype=float).reshape(1, 3), a, b, c)[0])
+
+
+def _points_triangle_distance(points, a, b, c):
+    '''Distance from each point in (N, 3) to triangle abc.'''
+    points = np.asarray(points, dtype=float).reshape(-1, 3)
+    a = np.asarray(a, dtype=float).reshape(3)
+    b = np.asarray(b, dtype=float).reshape(3)
+    c = np.asarray(c, dtype=float).reshape(3)
+    n = len(points)
+    if n == 0:
+        return np.zeros(0)
+    ab = b - a
+    ac = c - a
+    ap = points - a
+    d1 = ap @ ab
+    d2 = ap @ ac
+    bp = points - b
+    d3 = bp @ ab
+    d4 = bp @ ac
+    cp = points - c
+    d5 = cp @ ab
+    d6 = cp @ ac
+
+    closest = np.empty_like(points)
+    assigned = np.zeros(n, dtype=bool)
+
+    mask = (d1 <= 0.0) & (d2 <= 0.0)
+    closest[mask] = a
+    assigned |= mask
+
+    mask = ~assigned & (d3 >= 0.0) & (d4 <= d3)
+    closest[mask] = b
+    assigned |= mask
+
+    vc = d1 * d4 - d3 * d2
+    mask = ~assigned & (vc <= 0.0) & (d1 >= 0.0) & (d3 <= 0.0)
+    denom = d1 - d3
+    v = np.zeros(n)
+    nz = mask & (np.abs(denom) > 1.0e-20)
+    v[nz] = d1[nz] / denom[nz]
+    closest[mask] = a + v[mask, None] * ab
+    assigned |= mask
+
+    mask = ~assigned & (d6 >= 0.0) & (d5 <= d6)
+    closest[mask] = c
+    assigned |= mask
+
+    vb = d5 * d2 - d1 * d6
+    mask = ~assigned & (vb <= 0.0) & (d2 >= 0.0) & (d6 <= 0.0)
+    denom = d2 - d6
+    w = np.zeros(n)
+    nz = mask & (np.abs(denom) > 1.0e-20)
+    w[nz] = d2[nz] / denom[nz]
+    closest[mask] = a + w[mask, None] * ac
+    assigned |= mask
+
+    va = d3 * d6 - d5 * d4
+    mask = ~assigned & (va <= 0.0) & ((d4 - d3) >= 0.0) & ((d5 - d6) >= 0.0)
+    denom = (d4 - d3) + (d5 - d6)
+    w = np.zeros(n)
+    nz = mask & (np.abs(denom) > 1.0e-20)
+    w[nz] = (d4[nz] - d3[nz]) / denom[nz]
+    closest[mask] = b + w[mask, None] * (c - b)
+    assigned |= mask
+
+    mask = ~assigned
+    denom = va + vb + vc
+    v = np.zeros(n)
+    w = np.zeros(n)
+    nz = mask & (np.abs(denom) > 1.0e-20)
+    v[nz] = vb[nz] / denom[nz]
+    w[nz] = vc[nz] / denom[nz]
+    closest[mask] = a + ab * v[mask, None] + ac * w[mask, None]
+    bad = mask & (np.abs(denom) <= 1.0e-20)
+    if np.any(bad):
+        closest[bad] = a
+    return np.linalg.norm(points - closest, axis=1)
+
+
+def _points_min_distance_to_triangles(points, triangles):
+    points = np.asarray(points, dtype=float).reshape(-1, 3)
+    triangles = np.asarray(triangles, dtype=float).reshape(-1, 3, 3)
+    if len(points) == 0:
+        return np.zeros(0)
+    if len(triangles) == 0:
+        return np.full(len(points), 1.0e30)
+    best = np.full(len(points), np.inf)
+    for tri in triangles:
+        best = np.minimum(best, _points_triangle_distance(points, tri[0], tri[1], tri[2]))
+    return best
+
+
+def _points_min_distance_to_polyline(points, polyline):
+    points = np.asarray(points, dtype=float).reshape(-1, 3)
+    polyline = np.asarray(polyline, dtype=float).reshape(-1, 3)
+    if len(points) == 0:
+        return np.zeros(0)
+    if len(polyline) < 2:
+        return np.full(len(points), 1.0e30)
+    best = np.full(len(points), np.inf)
+    for i in range(len(polyline) - 1):
+        best = np.minimum(best, _points_segment_distance(points, polyline[i], polyline[i + 1]))
+    return best
+
+
+def _face_triangles(face):
+    mesh_nodes = (face.g_mesh or {}).get('nodes') or {}
+    tris = (face.g_mesh or {}).get('elements') or {}
+    triangles = []
+    for tri in tris.values():
+        if len(tri) < 3 or any(n not in mesh_nodes for n in tri[:3]):
+            continue
+        triangles.append([
+            np.asarray(mesh_nodes[tri[0]], dtype=float),
+            np.asarray(mesh_nodes[tri[1]], dtype=float),
+            np.asarray(mesh_nodes[tri[2]], dtype=float),
+        ])
+    if not triangles:
+        return np.zeros((0, 3, 3))
+    return np.asarray(triangles, dtype=float)
+
+
+def _face_surface_samples(face):
+    '''Points covering a CAD face: tessellation vertices, edge mids and centroids.'''
+    triangles = _face_triangles(face)
+    if len(triangles) == 0:
+        raw = list((face.g_mesh or {}).get('nodes', {}).values())
+        if not raw:
+            return np.zeros((0, 3))
+        return np.asarray(raw, dtype=float).reshape(-1, 3)
+    a = triangles[:, 0]
+    b = triangles[:, 1]
+    c = triangles[:, 2]
+    return np.vstack((
+        triangles.reshape(-1, 3),
+        0.5 * (a + b),
+        0.5 * (b + c),
+        0.5 * (c + a),
+        (a + b + c) / 3.0,
+    ))
+
+
+def _line_polyline(line):
+    pts = [[p.x(), p.y(), p.z()] for p in (line.points or [])]
+    if not pts:
+        return np.zeros((0, 3))
+    return np.asarray(pts, dtype=float)
+
+
+def _line_samples(line):
+    poly = _line_polyline(line)
+    if len(poly) < 2:
+        return poly
+    return np.vstack((poly, 0.5 * (poly[:-1] + poly[1:])))
+
+
+def _mean_surface_distance(points, face):
+    pts = _sample_rows(points, 80)
+    if len(pts) == 0:
+        return 1.0e30
+    triangles = _face_triangles(face)
+    if len(triangles) == 0:
+        return 1.0e30
+    return float(_points_min_distance_to_triangles(pts, triangles).mean())
+
+
+def _mean_polyline_distance(points, line):
+    pts = _sample_rows(points, 80)
+    poly = _line_polyline(line)
+    if len(pts) == 0 or len(poly) < 2:
+        return 1.0e30
+    return float(_points_min_distance_to_polyline(pts, poly).mean())
+
+
+def _face_match_score(cloud, target):
+    _key, face, samples = target
+    if _clouds_far_apart(cloud, samples, 1.0):
+        return 1.0e30
+    return max(_mean_surface_distance(cloud, face), _mean_nearest(samples, cloud))
+
+
+def _line_match_score(cloud, target):
+    _key, line, samples = target
+    if _clouds_far_apart(cloud, samples, 1.0):
+        return 1.0e30
+    return max(_mean_polyline_distance(cloud, line), _mean_nearest(samples, cloud))
+
+
+def geometry_pick_tolerance(points, element_size=None):
+    '''Distance under which a mesh node is treated as lying on CAD geometry.'''
+    pts = np.asarray(points, dtype=float).reshape(-1, 3) if len(points) else np.zeros((0, 3))
+    diag = 1.0
+    if len(pts):
+        diag = float(np.linalg.norm(pts.max(axis=0) - pts.min(axis=0)))
+    size = float(element_size) if element_size else 0.0
+    if size <= 0.0 and len(pts) >= 2:
+        sample = pts if len(pts) <= 80 else pts[::max(1, len(pts) // 80)]
+        delta = sample[:, None, :] - sample[None, :, :]
+        dist = np.sqrt((delta * delta).sum(axis=2))
+        dist[dist < 1.0e-12] = np.inf
+        nearest = dist.min(axis=1)
+        finite = nearest[np.isfinite(nearest)]
+        if len(finite):
+            size = float(np.median(finite))
+    deflection = 0.08
+    return max(1.5 * deflection, 0.2 * max(size, 0.0), 1.0e-4 * max(diag, 1.0), 1.0e-6)
+
+
+def _nodes_xyz(nodes):
+    if not nodes:
+        return np.zeros((0, 3))
+    return np.asarray([_node_xyz(node) for node in nodes], dtype=float)
+
+
+def nodes_on_vertex(vert, nodes, tol):
+    if not nodes:
+        return []
+    target = np.array([vert.point.x(), vert.point.y(), vert.point.z()], dtype=float)
+    dist = np.linalg.norm(_nodes_xyz(nodes) - target, axis=1)
+    found = [node for node, d in zip(nodes, dist) if d <= tol]
+    if found:
+        return found
+    best = int(np.argmin(dist))
+    if dist[best] <= max(tol * 4.0, tol):
+        return [nodes[best]]
+    return []
+
+
+def nodes_on_line(line, nodes, tol):
+    poly = _line_polyline(line)
+    if len(poly) < 2 or not nodes:
+        return []
+    dist = _points_min_distance_to_polyline(_nodes_xyz(nodes), poly)
+    return [node for node, d in zip(nodes, dist) if d <= tol]
+
+
+def nodes_on_face(face, nodes, tol):
+    triangles = _face_triangles(face)
+    if len(triangles) == 0 or not nodes:
+        return []
+    dist = _points_min_distance_to_triangles(_nodes_xyz(nodes), triangles)
+    return [node for node, d in zip(nodes, dist) if d <= tol]
+
+
+def _fill_unmatched_geometry_nodes(part, tag_to_node, element_size):
+    '''Give CAD entities the mesh nodes that lie on them when matching missed.'''
+    nodes = list(tag_to_node.values())
+    if not nodes:
+        return
+    tol = geometry_pick_tolerance([_node_xyz(n) for n in nodes], element_size)
+    for vert in part.vertices.values():
+        if getattr(vert, '_mesh_nodes', None):
+            continue
+        vert._mesh_nodes = nodes_on_vertex(vert, nodes, tol)
+    for line in part.lines.values():
+        if getattr(line, '_mesh_nodes', None):
+            continue
+        line._mesh_nodes = nodes_on_line(line, nodes, tol)
+    for face in part.faces.values():
+        if getattr(face, '_mesh_nodes', None):
+            continue
+        face._mesh_nodes = nodes_on_face(face, nodes, tol)
+
+
+def _record_geometry_nodes(part, tag_to_node, element_size):
+    '''Remember which mesh nodes lie on each vertex, line and face.'''
+    g = _get_gmsh()
+    for group in (part.vertices, part.lines, part.faces):
+        for obj in group.values():
+            obj._mesh_nodes = []
+    for face in part.faces.values():
+        face.gmsh_surface_tag = None
+    part.gmsh_face_map = {}
+    scope = getattr(part, 'view_scope', None) or {}
+    if scope.get('max') and scope.get('min'):
+        diag = float(np.linalg.norm(np.array(scope['max']) - np.array(scope['min'])))
+    else:
+        diag = 1.0
+    tol = max(float(element_size), 1.0e-3 * max(diag, 1.0), 1.0e-6)
+
+    def cloud_of(nodes):
+        return np.asarray([_node_point(node) for node in nodes], dtype=float)
+
+    point_groups = []
+    for dim, tag in g.model.getEntities(0):
+        nodes = _entity_nodes(tag_to_node, dim, tag)
+        if nodes:
+            point_groups.append((int(tag), nodes, cloud_of(nodes)))
+    point_targets = []
+    for key, vert in part.vertices.items():
+        p = vert.point
+        point_targets.append((key, vert, np.asarray([[p.x(), p.y(), p.z()]], dtype=float)))
+    for _tag, _obj in _assign_nearest(point_groups, point_targets, tol):
+        pass
+
+    curve_groups = []
+    for dim, tag in g.model.getEntities(1):
+        nodes = _entity_nodes(tag_to_node, dim, tag)
+        if len(nodes) >= 2:
+            curve_groups.append((int(tag), nodes, cloud_of(nodes)))
+    curve_targets = []
+    for key, line in part.lines.items():
+        samples = _line_samples(line)
+        if len(samples) < 2:
+            continue
+        curve_targets.append((key, line, samples))
+    matched_curves = list(_assign_nearest(curve_groups, curve_targets, tol))
+    left_curves, left_lines = _leftover_matches(curve_groups, curve_targets, matched_curves)
+    if left_curves and left_lines:
+        list(_assign_nearest(left_curves, left_lines, tol, _line_match_score))
+
+    face_groups = []
+    for dim, tag in g.model.getEntities(2):
+        nodes = _entity_nodes(tag_to_node, dim, tag)
+        if len(nodes) >= 3:
+            face_groups.append((int(tag), nodes, cloud_of(nodes)))
+    face_targets = []
+    for key, face in part.faces.items():
+        samples = _face_surface_samples(face)
+        if len(samples) < 3:
+            continue
+        face_targets.append((key, face, samples))
+    matched_faces = list(_assign_nearest(face_groups, face_targets, tol))
+    left_faces, left_targets = _leftover_matches(face_groups, face_targets, matched_faces)
+    if left_faces and left_targets:
+        matched_faces.extend(_assign_nearest(left_faces, left_targets, tol, _face_match_score))
+    for tag, face in matched_faces:
+        face.gmsh_surface_tag = int(tag)
+        part.gmsh_face_map[face.number] = int(tag)
+    _fill_unmatched_geometry_nodes(part, tag_to_node, element_size)
 
 
 def mesh_part_with_gmsh(part, element_order=1, global_element_size=None, progress_cb=None):
@@ -272,7 +790,9 @@ Everything else uses global_element_size.
             part.name, order_label, global_element_size), 30)
         g.model.mesh.generate(3)
         _report(progress_cb, 'Reading elements...', 92)
-        mesh = _gmsh_to_fem_mesh(element_order)
+        mesh, tag_to_node = _gmsh_to_fem_mesh(element_order)
+        _report(progress_cb, 'Recording mesh nodes on faces, lines and vertices...', 96)
+        _record_geometry_nodes(part, tag_to_node, global_element_size)
         _report(progress_cb, '%s: %d nodes, %d elements.' % (
             part.name, len(mesh.nodes), len(mesh.elements)), 100)
         return mesh

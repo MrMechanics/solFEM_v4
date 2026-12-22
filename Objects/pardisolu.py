@@ -48,6 +48,34 @@ def _pardiso_matrix(A, indefinite):
     return A
 
 
+def _mkl_set_num_threads(lib, n):
+    '''
+    Set the MKL thread count through the C entry point.
+
+    Linux oneMKL aliases mkl_set_num_threads to the Fortran symbol
+    mkl_set_num_threads_, which dereferences its argument. Passing the
+    thread count by value segfaults there. MKL_Set_Num_Threads takes
+    the integer by value. Windows keeps the by-value C symbol under
+    the lowercase name.
+    '''
+    import ctypes
+    import sys
+    n = int(n)
+    if sys.platform.startswith('linux'):
+        fn = getattr(lib, 'MKL_Set_Num_Threads', None)
+        if fn is not None:
+            fn.argtypes = [ctypes.c_int]
+            fn.restype = None
+            fn(n)
+            return
+        fn = lib.mkl_set_num_threads
+        fn.argtypes = [ctypes.POINTER(ctypes.c_int)]
+        fn.restype = None
+        fn(ctypes.byref(ctypes.c_int(n)))
+        return
+    lib.mkl_set_num_threads(n)
+
+
 def _pardiso_threads():
     '''Use the thread count the driver asked for. MKL ignores the environment variable after it has started.'''
     try:
@@ -55,7 +83,7 @@ def _pardiso_threads():
         n = int(os.environ.get('MKL_NUM_THREADS', '0') or 0)
         if n <= 0:
             n = os.cpu_count() or 1
-        ps.libmkl.mkl_set_num_threads(int(n))
+        _mkl_set_num_threads(ps.libmkl, n)
     except Exception:
         pass
 

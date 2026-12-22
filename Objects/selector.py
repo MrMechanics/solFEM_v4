@@ -30,6 +30,7 @@ and choices (selection boxes) from user.
         self.current = allInput['current']
         self.choices = allInput['choices']
         self.inOrder = allInput['inOrder']
+        self.checks = allInput.get('checks') or {}
         self.newVariables = newVariables
 
         # Initialize the labels
@@ -77,6 +78,13 @@ and choices (selection boxes) from user.
             # Prefill so edit dialogs show current values (create dialogs too)
             self.line_edits[line].setText(str(self.inputs[line]))
 
+        # Optional checkboxes
+        self.check_boxes = {}
+        for name, checked in self.checks.items():
+            box = QtWidgets.QCheckBox(name)
+            box.setChecked(bool(checked))
+            self.check_boxes[name] = box
+
         # Initialize the pushbuttons
         button_ok = QtWidgets.QPushButton('OK', self)
         button_ok.clicked.connect(self.returnInput)
@@ -102,6 +110,8 @@ and choices (selection boxes) from user.
                 layout4.addWidget(self.line_edits[self.inOrder[label]])
             if self.inOrder[label] in allInput['choices'][0]:
                 layout4.addWidget(self.select_boxes[self.inOrder[label]])
+            if self.inOrder[label] in self.check_boxes:
+                layout4.addWidget(self.check_boxes[self.inOrder[label]])
 
         layout2.addLayout(layout3)
         layout2.addLayout(layout4)
@@ -138,7 +148,15 @@ and choices (selection boxes) from user.
     self.setBoxChoiceToCurrent().
     '''
         if isinstance(self.choices[1], list):
-            self.current[self.choices[0][0]] = str(selected)
+            sender = self.sender()
+            updated = False
+            for name, box in self.select_boxes.items():
+                if box is sender:
+                    self.current[name] = str(selected)
+                    updated = True
+                    break
+            if not updated and self.choices[0]:
+                self.current[self.choices[0][0]] = str(selected)
         else:
             if str(selected) in self.choices[1]:
                 self.current[self.choices[0][0]] = str(selected)
@@ -210,7 +228,11 @@ and choices (selection boxes) from user.
         for prop in self.inputs:
             self.newVariables[prop] = self.inputs[prop]
         for prop in self.current:
+            if prop in self.select_boxes:
+                self.current[prop] = str(self.select_boxes[prop].currentText())
             self.newVariables[prop] = self.current[prop]
+        for prop in self.check_boxes:
+            self.newVariables[prop] = bool(self.check_boxes[prop].isChecked())
 
 
 

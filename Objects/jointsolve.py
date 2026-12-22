@@ -18,7 +18,7 @@ from harmoniceq import (
 )
 from resultfields import (
     complexParts, NODE_DOF_NAMES, extremeNodalFieldValues,
-    fieldKeysForElementType, enrichElementFieldResults,
+    fieldKeysForElementType, enrichElementFieldResults, levelLabel,
 )
 
 
@@ -240,6 +240,177 @@ def _refine_hull_faces(pts, simplices):
     return refined
 
 
+# Solid faces: corner indices identify a shared face; the loop is the
+# boundary node order, including midside nodes on quadratic elements.
+_SOLID_FACES = {
+    'TET4N': (
+        ((0, 1, 3), (0, 1, 3)),
+        ((1, 2, 3), (1, 2, 3)),
+        ((2, 0, 3), (2, 0, 3)),
+        ((0, 2, 1), (0, 2, 1)),
+    ),
+    'TET10N': (
+        ((0, 1, 2), (0, 4, 1, 5, 2, 6)),
+        ((0, 3, 1), (0, 7, 3, 8, 1, 4)),
+        ((1, 3, 2), (1, 8, 3, 9, 2, 5)),
+        ((0, 2, 3), (0, 6, 2, 9, 3, 7)),
+    ),
+    'HEX8N': (
+        ((0, 1, 2, 3), (0, 1, 2, 3)),
+        ((4, 5, 6, 7), (4, 5, 6, 7)),
+        ((0, 1, 5, 4), (0, 1, 5, 4)),
+        ((1, 2, 6, 5), (1, 2, 6, 5)),
+        ((2, 3, 7, 6), (2, 3, 7, 6)),
+        ((3, 0, 4, 7), (3, 0, 4, 7)),
+    ),
+    'HEX20N': (
+        ((0, 1, 2, 3), (0, 8, 1, 9, 2, 10, 3, 11)),
+        ((4, 5, 6, 7), (4, 16, 5, 17, 6, 18, 7, 19)),
+        ((0, 1, 5, 4), (0, 8, 1, 13, 5, 16, 4, 12)),
+        ((1, 2, 6, 5), (1, 9, 2, 14, 6, 17, 5, 13)),
+        ((2, 3, 7, 6), (2, 10, 3, 15, 7, 18, 6, 14)),
+        ((3, 0, 4, 7), (3, 11, 0, 12, 4, 19, 7, 15)),
+    ),
+}
+_SHELL_FACES = {
+    'TRI3N': ((0, 1, 2),),
+    'SHELL3N': ((0, 1, 2),),
+    'TRI6N': ((0, 3, 1, 4, 2, 5),),
+    'SHELL6N': ((0, 3, 1, 4, 2, 5),),
+    'QUAD4N': ((0, 1, 2, 3),),
+    'SHELL4N': ((0, 1, 2, 3),),
+    'QUAD8N': ((0, 4, 1, 5, 2, 6, 3, 7),),
+    'SHELL8N': ((0, 4, 1, 5, 2, 6, 3, 7),),
+}
+_LINE_TYPES = ('ROD2N2D', 'ROD2N', 'BEAM2N2D', 'BEAM2N', 'DAMP2N', 'STIFF2N')
+
+
+def _face_corners(face):
+    '''Corner node ids of a stored face loop.'''
+    face = tuple(int(n) for n in face)
+    if len(face) in (6, 8):
+        return face[0::2]
+    return face
+
+
+def face_triangles(face):
+    '''Corner triangles of one exterior face.'''
+    corners = _face_corners(face)
+    if len(corners) < 3:
+        return []
+    return [(corners[0], corners[i], corners[i + 1]) for i in range(1, len(corners) - 1)]
+
+
+def face_edges(face):
+    '''Boundary segments of one exterior face, including midside nodes.'''
+    face = tuple(int(n) for n in face)
+    if len(face) < 2:
+        return []
+    edges = []
+    for i, a in enumerate(face):
+        b = face[(i + 1) % len(face)]
+        edges.append((a, b) if a <= b else (b, a))
+    return edges
+
+
+def elementset_exterior(mesh, element_ids):
+    '''
+    Exterior nodes, faces and outline edges of one connected elementset.
+    A solid face is exterior when only one element of the set owns it.
+    Shell faces and line elements are exterior by themselves.
+    '''
+    owned = {}
+    shells = []
+    lines = []
+    for eid in element_ids:
+        elm = mesh.elements.get(eid)
+        if elm is None:
+            continue
+        etype = getattr(elm, 'type', '')
+        nodes = elm.nodes
+        if etype in _SOLID_FACES:
+            for corners, loop in _SOLID_FACES[etype]:
+                if max(loop) >= len(nodes):
+                    continue
+                key = tuple(sorted(int(nodes[i].number) for i in corners))
+                face = tuple(int(nodes[i].number) for i in loop)
+                owned.setdefault(key, []).append(face)
+        elif etype in _SHELL_FACES:
+            for loop in _SHELL_FACES[etype]:
+                if max(loop) >= len(nodes):
+                    continue
+                shells.append(tuple(int(nodes[i].number) for i in loop))
+        elif etype in _LINE_TYPES and len(nodes) >= 2:
+            lines.append((int(nodes[0].number), int(nodes[-1].number)))
+    faces = [group[0] for group in owned.values() if len(group) == 1]
+    faces.extend(shells)
+    edge_set = set()
+    node_set = set()
+    for face in faces:
+        node_set.update(face)
+        edge_set.update(face_edges(face))
+    for a, b in lines:
+        node_set.add(a)
+        node_set.add(b)
+        edge_set.add((a, b) if a <= b else (b, a))
+    return {
+        'nodes': sorted(node_set),
+        'faces': faces,
+        'edges': sorted(edge_set),
+    }
+
+
+def _skin_triangles_and_corners(mesh, faces):
+    '''Rest-position triangles and corner ids for one stored skin.'''
+    triangles = []
+    corners = []
+    for face in faces:
+        for ia, ib, ic in face_triangles(face):
+            if ia not in mesh.nodes or ib not in mesh.nodes or ic not in mesh.nodes:
+                continue
+            pts = []
+            for nid in (ia, ib, ic):
+                node = mesh.nodes[nid]
+                pts.append((float(node.coord[0][0]), float(node.coord[1][0]), float(node.coord[2][0])))
+            triangles.append(tuple(pts))
+            corners.append((int(ia), int(ib), int(ic)))
+    return triangles, corners
+
+
+def _apply_elementset_skin(mesh, surf, element_ids):
+    '''Replace a hull with the exterior skin of the source elementset.'''
+    skin = elementset_exterior(mesh, element_ids)
+    if not skin['faces'] and not skin['edges']:
+        return False
+    triangles, corners = _skin_triangles_and_corners(mesh, skin['faces'])
+    surf['nodes'] = skin['nodes']
+    surf['faces'] = skin['faces']
+    surf['edges'] = skin['edges']
+    surf['triangles'] = triangles
+    surf['corners'] = corners
+    surf['from_elements'] = True
+    surf['_edges_from_nodes'] = True
+    return True
+
+
+def ensure_superelement_skins(model):
+    '''
+    Store each superelement skin from its elementset when the results
+    file still has the elements and the skin was not written yet.
+    '''
+    elementsets = getattr(model, 'elementsets', None) or {}
+    for mesh in (getattr(model, 'meshes', None) or {}).values():
+        for surf in getattr(mesh, 'superelement_surfaces', None) or []:
+            if surf.get('faces') and surf.get('from_elements'):
+                continue
+            eids = elementsets.get(surf.get('elementset'))
+            if not eids or not getattr(mesh, 'elements', None):
+                continue
+            if _apply_elementset_skin(mesh, surf, eids):
+                print('\tSuperelement %s skin: %d faces, %d edges, %d exterior nodes.' % (
+                    surf.get('id'), len(surf['faces']), len(surf['edges']), len(surf['nodes'])))
+
+
 def _superelement_surface(mesh, node_ids):
     '''
     Triangles through every external node. A flat cloud is one Delaunay
@@ -296,7 +467,7 @@ def refresh_superelement_surfaces(mesh):
     '''Rebuild stored surfaces so every external node is a face corner.'''
     surfaces = getattr(mesh, 'superelement_surfaces', None) or []
     for surf in surfaces:
-        if surf.get('_edges_from_nodes'):
+        if surf.get('from_elements') or surf.get('faces') or surf.get('_edges_from_nodes'):
             continue
         triangles, corners = _superelement_surface(mesh, surf.get('nodes') or [])
         if triangles:
@@ -305,28 +476,40 @@ def refresh_superelement_surfaces(mesh):
         surf['_edges_from_nodes'] = True
 
 
-def _store_superelement_surfaces(mesh, reports):
+def _store_superelement_surfaces(mesh, reports, elementsets=None):
     colors = (
         (0.20, 0.45, 0.90),
         (0.90, 0.45, 0.15),
         (0.20, 0.65, 0.35),
         (0.55, 0.30, 0.70),
     )
+    elementsets = elementsets or {}
     surfaces = []
     for i, rep in enumerate(reports):
-        node_ids = list(rep['requested_boundary'])
-        node_ids.extend(rep.get('fixed_boundary_added') or [])
-        triangles, corners = _superelement_surface(mesh, node_ids)
-        surfaces.append({
+        surf = {
             'id': rep['id'],
             'elementset': rep['elementset'],
             'color': colors[i % len(colors)],
-            'nodes': node_ids,
-            'triangles': triangles,
-            'corners': corners,
-        })
-        print('\tSuperelement %s surface: %d triangles on %d external nodes.' % (
-            rep['id'], len(triangles), len(set(node_ids))))
+            'nodes': [],
+            'faces': [],
+            'edges': [],
+            'triangles': [],
+            'corners': [],
+        }
+        eids = elementsets.get(rep['elementset'])
+        if eids and _apply_elementset_skin(mesh, surf, eids):
+            print('\tSuperelement %s skin: %d faces, %d edges, %d exterior nodes.' % (
+                rep['id'], len(surf['faces']), len(surf['edges']), len(surf['nodes'])))
+        else:
+            node_ids = list(rep['requested_boundary'])
+            node_ids.extend(rep.get('fixed_boundary_added') or [])
+            triangles, corners = _superelement_surface(mesh, node_ids)
+            surf['nodes'] = node_ids
+            surf['triangles'] = triangles
+            surf['corners'] = corners
+            print('\tSuperelement %s surface: %d triangles on %d external nodes.' % (
+                rep['id'], len(triangles), len(set(node_ids))))
+        surfaces.append(surf)
     mesh.superelement_surfaces = surfaces
 
 
@@ -557,7 +740,7 @@ def _reduce_superelements(sol, mesh, spec, free_set):
         reduced.append(cb)
     if not reduced:
         raise RuntimeError('No superelements were reduced.')
-    _store_superelement_surfaces(mesh, reports)
+    _store_superelement_surfaces(mesh, reports, getattr(sol, 'elementsets', None))
     return _combine_superelements(reduced), reports
 
 
@@ -983,22 +1166,45 @@ def solve_joint(sol):
             notes.append('Level %g: %s' % (level, note) if len(levels) > 1 else note)
     stop_note = ' '.join(notes) if notes else None
 
-    viewer = {'level': float(levels[-1]), 'points': []}
-    for sweep in sweeps:
-        if sweep['points']:
-            viewer = sweep
     sol.cb = cb
     sol.L = L
     sol.joint_levels = levels
-    sol.f = np.asarray([pt['f'] for pt in viewer['points']], dtype=float)
     sol.joint_sweeps = sweeps
     sol.joint_sweep_note = stop_note
     sol.H = H
-    _store_curves(sol, viewer, H, base_comp, amp * float(viewer['level']))
-    _store_resonance_cycles(sol, viewer, H)
-    if len(sol.f):
-        print('\tJointHarmonic finished. Viewer curve is level %g, harmonic 1, %d converged frequencies.' % (
-            viewer['level'], len(sol.f)))
+    sol.f = np.zeros(0)
+    sol.level_results = []
+    sol.level_cycles = []
+    for sweep in sweeps:
+        if not sweep.get('points'):
+            sol.level_results.append({
+                'level': float(sweep['level']),
+                'f': np.zeros(0),
+                'displacement': {},
+                'velocity': {},
+                'acceleration': {},
+            })
+            sol.level_cycles.append({'level': float(sweep['level']), 'cycles': []})
+            continue
+        sol.f = np.asarray([pt['f'] for pt in sweep['points']], dtype=float)
+        _store_curves(sol, sweep, H, base_comp, amp * float(sweep['level']))
+        _store_resonance_cycles(sol, sweep, H)
+        sol.level_results.append({
+            'level': float(sweep['level']),
+            'f': np.array(sol.f, copy=True),
+            'displacement': sol.displacement,
+            'velocity': sol.velocity,
+            'acceleration': sol.acceleration,
+            'stress': getattr(sol, 'stress', {}) or {},
+            'strain': getattr(sol, 'strain', {}) or {},
+        })
+        sol.level_cycles.append({
+            'level': float(sweep['level']),
+            'cycles': list(sol.resonance_cycles or []),
+        })
+    n_conv = sum(len(group['cycles']) for group in sol.level_cycles)
+    if n_conv:
+        print('\tJointHarmonic finished. Harmonic 1 is stored for every level (%d frequency cycles).' % n_conv)
     else:
         print('\tJointHarmonic finished with no converged frequencies.')
 
@@ -1023,7 +1229,7 @@ def _response_curve(sol, points):
 
 
 def _store_resonance_cycles(sol, sweep, H, n_samples=32):
-    '''One animation cycle at every frequency of the last level.'''
+    '''One animation cycle at every frequency of this level.'''
     mesh = sol.mesh
     surfaces = getattr(mesh, 'superelement_surfaces', None) or []
     nodes = []
@@ -1045,10 +1251,12 @@ def _store_resonance_cycles(sol, sweep, H, n_samples=32):
     points = sweep.get('points') or []
     if not nodes or not points:
         return
-    coords = {}
-    for nid in nodes:
+    coords = np.zeros((len(nodes), 3), dtype=np.float32)
+    for i, nid in enumerate(nodes):
         node = mesh.nodes[nid]
-        coords[nid] = (float(node.coord[0][0]), float(node.coord[1][0]), float(node.coord[2][0]))
+        coords[i, 0] = float(node.coord[0][0])
+        coords[i, 1] = float(node.coord[1][0])
+        coords[i, 2] = float(node.coord[2][0])
     contacts = []
     for pair in (getattr(sol, 'joint_report', None) or {}).get('contacts') or []:
         masters = pair.get('masters')
@@ -1069,16 +1277,25 @@ def _store_resonance_cycles(sol, sweep, H, n_samples=32):
     mesh.resonance_cycles = cycles
     sol.resonance_cycle = cycles[best]
     mesh.resonance_cycle = cycles[best]
-    print('\tFrequency cycles: %d, last level, %d samples, %d external nodes.' % (
-        len(cycles), n_samples, len(nodes)))
+    print('\tFrequency cycles: %s, %d frequencies, %d samples, %d external nodes.' % (
+        levelLabel(sweep.get('level', 1.0)), len(cycles), n_samples, len(nodes)))
 
 
 def _cycle_at_frequency(sol, sweep, H, pt, nodes, n_samples=32, coords=None, contacts=None):
-    '''One period of the external nodes at a single sweep frequency.'''
+    '''One period of the exterior nodes at a single sweep frequency.'''
     mesh = sol.mesh
-    samples = []
+    nodes = [int(nid) for nid in nodes]
+    n_nodes = len(nodes)
+    samples = np.zeros((n_samples, n_nodes, 3), dtype=np.float32)
     peak_index = 0
     peak_mag = -1.0
+    gdofs = []
+    for nid in nodes:
+        slots = []
+        for comp in range(3):
+            gdof = _gdof(mesh, nid, comp)
+            slots.append(None if gdof is None else int(gdof))
+        gdofs.append(slots)
     for s in range(n_samples):
         theta = 2.0 * np.pi * s / float(n_samples)
         y = np.array(pt['c0'], dtype=float, copy=True)
@@ -1086,25 +1303,25 @@ def _cycle_at_frequency(sol, sweep, H, pt, nodes, n_samples=32, coords=None, con
             ang = (k + 1) * theta
             y = y + pt['cos'][k] * np.cos(ang) + pt['sin'][k] * np.sin(ang)
         u = _y_to_global(sol, y)
-        sample = {}
+        sample = samples[s]
         sample_peak = 0.0
-        for nid in nodes:
-            disp = [0.0, 0.0, 0.0]
-            for comp in range(3):
-                gdof = _gdof(mesh, nid, comp)
+        for i, slots in enumerate(gdofs):
+            for comp, gdof in enumerate(slots):
                 if gdof is not None:
-                    disp[comp] = float(u[gdof])
-            sample[nid] = (disp[0], disp[1], disp[2])
-            sample_peak = max(sample_peak, disp[0] ** 2 + disp[1] ** 2 + disp[2] ** 2)
+                    sample[i, comp] = u[gdof]
+            mag = float(sample[i, 0] ** 2 + sample[i, 1] ** 2 + sample[i, 2] ** 2)
+            if mag > sample_peak:
+                sample_peak = mag
         if sample_peak > peak_mag:
             peak_mag = sample_peak
             peak_index = s
-        samples.append(sample)
     if coords is None:
-        coords = {}
-        for nid in nodes:
+        coords = np.zeros((n_nodes, 3), dtype=np.float32)
+        for i, nid in enumerate(nodes):
             node = mesh.nodes[nid]
-            coords[nid] = (float(node.coord[0][0]), float(node.coord[1][0]), float(node.coord[2][0]))
+            coords[i, 0] = float(node.coord[0][0])
+            coords[i, 1] = float(node.coord[1][0])
+            coords[i, 2] = float(node.coord[2][0])
     if contacts is None:
         contacts = []
     cycle = {
@@ -1112,7 +1329,7 @@ def _cycle_at_frequency(sol, sweep, H, pt, nodes, n_samples=32, coords=None, con
         'level': float(sweep.get('level', 1.0)),
         'n_samples': n_samples,
         'peak_index': peak_index,
-        'nodes': nodes,
+        'nodes': np.asarray(nodes, dtype=np.int32),
         'coords': coords,
         'samples': samples,
         'contacts': contacts,
@@ -1126,7 +1343,7 @@ def _y_to_global(sol, y):
 
 
 def _store_curves(sol, sweep, H, base_comp, base_amp):
-    '''Fundamental (harmonic 1) complex FRF of the last level, for the viewer.'''
+    '''Fundamental (harmonic 1) complex FRF of one level, for the viewer.'''
     mesh = sol.mesh
     nodes = set()
     for result in ('displacement', 'velocity', 'acceleration'):

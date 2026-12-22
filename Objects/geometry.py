@@ -313,6 +313,7 @@ class Vertex(object):
         self.point = point if isinstance(point, Point3D) else Point3D(point[0], point[1], point[2])
         self.element_size = None
         self.lines = []
+        self.node_ids = set()
 
 
 class Line(object):
@@ -324,6 +325,7 @@ class Line(object):
         self.seeds = []
         self.length = 0.
         self.element_size = None
+        self.node_ids = set()
     def setPolyline(self, points):
         self.points = []
         for p in points:
@@ -350,6 +352,7 @@ class Face(object):
         self.centroid_np = None
         self.centroid = None
         self.gmsh_surface_tag = None
+        self.node_ids = set()
     def updateCentroid(self):
         nodes = self.g_mesh.get('nodes') or {}
         if nodes:
